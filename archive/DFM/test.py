@@ -109,6 +109,6 @@ if __name__ == "__main__":
     print(f"panel: {real.shape[0]} months x {real.shape[1]} series\n")
  
     dfm = DFM(k_factors=3, factor_order=2, maxiter=100).fit_dfm(real)
-    panels = dfm.generate_df(n_panels=20, n_steps=real.shape[0], burn_in=60, seed=1)
+    panels = dfm.generate_pannels(n_panels=20, n_steps=real.shape[0], burn_in=60, seed=1)
  
     diagnostics(real, panels)
