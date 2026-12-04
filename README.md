@@ -1,6 +1,10 @@
-# MacroCorpus: synthetic calibration on FRED-MD yields
+# MacroCorpus
+Repo for MacroCorpus Paper
 
-This branch contains a reproducible experiment comparing structural and
+
+## CalibratingSynthetic: synthetic calibration on FRED-MD yields
+
+The `CalibratingSynthetic/` folder contains a reproducible experiment comparing structural and
 simulation-based calibration for forecasting the U.S. 10-year Treasury yield.
 The experiment uses the six-series FRED-MD yield block
 `GS10`, `GS5`, `GS1`, `TB3MS`, `AAA`, and `BAA`. The official 2026-10 vintage is
@@ -8,9 +12,9 @@ stored in `data/fredmd_2026-10-md.csv`; code 2 in the vintage's transformation
 row is applied as a first difference to each yield. Forecasts are evaluated in
 the original percentage-point yield levels for `GS10`.
 
-## Methods
+### Methods
 
-### Calibration by causal structure
+#### Calibration by causal structure
 
 `macrocal.structural` follows the protocol summarized in Martinoli, Moneta, and
 Pallante (2024): estimate a VAR(2), identify its impact matrix with unrestricted
@@ -23,7 +27,7 @@ Jarque-Bera tests are recorded for real and simulated reduced-form residuals.
 Bootstrap confidence intervals on aligned impacts produce binary edge matrices
 and the validation score `VM = 1 - SHD / K²`.
 
-### Simulation-based Bayesian calibration
+#### Simulation-based Bayesian calibration
 
 `macrocal.sbi_calibration` uses a parsimonious VAR(2) simulator with
 Student-t innovations and optional stochastic volatility. Its five calibrated
@@ -44,7 +48,7 @@ freedom, volatility persistence, and volatility-of-volatility.
   squared-residual autocorrelation, and the MDI against the observed impact
   matrix.
 
-### Forecast evaluation
+#### Forecast evaluation
 
 Calibration ends in December 2015. The fixed calibrations are compared at 16
 subsequent forecast origins and horizons of 1, 3, 6, and 12 months. Results
@@ -58,9 +62,9 @@ and horizons overlap, its p-values are descriptive. A single yield block and
 one forecast target cannot support the cross-country significance claims in
 Wiese et al. or establish a universally best methodology.
 
-## Run
+### Run
 
-Python 3.11 or newer is recommended. From this directory in PowerShell:
+Python 3.11 or newer is recommended. From the `CalibratingSynthetic/` directory in PowerShell:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
@@ -91,7 +95,7 @@ paper-scale command is substantially more expensive because it requires 40,000
 independent VAR/ICA fits. Pass `--data` and `--output-dir` to use a different
 vintage or output location.
 
-## Scope and deviations
+### Scope and deviations
 
 This is a method adaptation, not a literal reproduction of either paper. The
 Martinoli et al. application uses seven quarterly climate-macro series and a
@@ -103,7 +107,7 @@ generator and an expanded yield-panel summary vector. The experiment uses one
 historical FRED-MD vintage, not real-time vintages. ICA still requires
 non-Gaussian independent shocks, and the yields are highly interdependent.
 
-## Sources
+### Sources
 
 - FRED-MD data page and vintage archive:
   <https://www.stlouisfed.org/research/economists/mccracken/fred-databases>
