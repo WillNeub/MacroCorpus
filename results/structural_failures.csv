@@ -1,0 +1,10 @@
+configuration,run,error
+1,5,FastICA did not converge within 2000 iterations.
+1,6,FastICA did not converge within 2000 iterations.
+1,8,FastICA did not converge within 2000 iterations.
+6,15,FastICA did not converge within 2000 iterations.
+6,19,FastICA did not converge within 2000 iterations.
+15,11,FastICA did not converge within 2000 iterations.
+15,13,FastICA did not converge within 2000 iterations.
+24,2,FastICA did not converge within 2000 iterations.
+24,16,FastICA did not converge within 2000 iterations.
