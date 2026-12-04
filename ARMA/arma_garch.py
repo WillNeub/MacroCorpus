@@ -52,6 +52,8 @@ class ARMAGARCHParams:
 
     def validate(self) -> None:
         check_arma_terms(self.ar, self.ma)
+        if not np.isfinite([self.c, self.omega, self.alpha, self.beta]).all():
+            raise ValueError("c, omega, alpha and beta must be finite")
         if self.omega <= 0 or self.alpha < 0 or self.beta < 0:
             raise ValueError("Need omega > 0, alpha >= 0 and beta >= 0.")
         if self.alpha + self.beta >= 1:

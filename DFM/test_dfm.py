@@ -49,6 +49,11 @@ def test_params_are_frozen(params):
     dict(factor_cov=np.eye(3)),                       # wrong shape
     dict(shock_scale=-1.0),
     dict(resid_scale=-1.0),
+    dict(shock_scale=np.nan),
+    dict(resid_std=[0.5, 0.4, 0.3, np.nan]),
+    dict(B=np.full((2, 4), np.inf)),
+    dict(factor_coefs=np.full((2, 2, 2), np.nan)),
+    dict(factor_cov=np.full((2, 2), np.nan)),
 ])
 def test_invalid_params_raise(change):
     base = dict(B=B, resid_std=[0.5, 0.4, 0.3, 0.2], factor_coefs=A, factor_cov=COV)
@@ -140,13 +145,15 @@ def test_garch_simulate_returns_panel_and_differs(params):
     assert not np.allclose(a, b)
 
 
-@pytest.mark.parametrize("persistence, vol", [(1.0, 0.2), (-1.0, 0.2), (0.9, 0.0)])
+@pytest.mark.parametrize("persistence, vol", [(1.0, 0.2), (-1.0, 0.2), (0.9, 0.0),
+                                              (np.nan, 0.2), (0.9, np.nan)])
 def test_sv_invalid_params_raise(params, persistence, vol):
     with pytest.raises(ValueError):
         DFMSVParams(dfm=params, sv_persistence=persistence, sv_vol_of_vol=vol)
 
 
-@pytest.mark.parametrize("alpha, beta", [(-0.1, 0.8), (0.1, -0.1), (0.5, 0.5), (0.3, 0.8)])
+@pytest.mark.parametrize("alpha, beta", [(-0.1, 0.8), (0.1, -0.1), (0.5, 0.5), (0.3, 0.8),
+                                         (np.nan, 0.8), (0.1, np.nan)])
 def test_garch_invalid_params_raise(params, alpha, beta):
     with pytest.raises(ValueError):
         DFMGARCHParams(dfm=params, garch_alpha=alpha, garch_beta=beta)

@@ -196,6 +196,9 @@ def test_is_stationary(ar, expected):
 
 @pytest.mark.parametrize("kwargs", [
     dict(ar=[1.0]),
+    dict(ar=[np.nan]),
+    dict(c=np.nan),
+    dict(sigma=np.nan),
     dict(ar=[0.6, 0.5]),
     dict(sigma=0.0),
     dict(sigma=-1.0),

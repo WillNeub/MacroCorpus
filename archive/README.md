@@ -40,12 +40,23 @@ behaviour can still be reproduced and compared against.
 | `generate(..., shock_scale, resid_scale)` | `DFMParams.shock_scale`, `DFMParams.resid_scale` |
 | `DFM_SV(...)`, `DFM_GARCH(...)` | `DFMSVParams(dfm, ...)`, `DFMGARCHParams(dfm, ...)` |
 
-With the same parameters and the same seed, the new `simulate_*` functions give
-bit-for-bit the same output as the old `generate` methods.
+For any valid parameter set and the same seed, the new `simulate_*` functions give
+bit-for-bit the same output as the old `generate` methods. Differences:
+
+- Invalid parameters now raise `ValueError` when the params are built. For
+  example, DFM-GARCH now rejects `alpha + beta >= 1` and negative values, where
+  the old code silently clamped. NaN or infinite parameters are also rejected.
+- The SV and GARCH settings (`sv_persistence`, `sv_vol_of_vol`, `garch_alpha`,
+  `garch_beta`) no longer have defaults, so the caller supplies them.
+  `DFMParams.shock_scale` and `resid_scale` default to 1.0, as before.
+- There is no batching (`generate_panels`) or `seed` argument. Pass an
+  `np.random.Generator` and call `simulate_*` once per panel.
 
 ## Running the archived code
 
-Run from inside each folder, as before:
+Run from inside each folder, as before. A root-level `pytest` skips `archive/`
+(see the root `conftest.py`), because the archived module names clash with the
+live generators.
 
 ```bash
 cd archive/BVAR && pytest -q

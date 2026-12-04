@@ -23,6 +23,8 @@ def check_arma_terms(ar: np.ndarray, ma: np.ndarray) -> None:
     """Shared ARMA checks: 1-D coefficient vectors and a stationary AR part."""
     if ar.ndim != 1 or ma.ndim != 1:
         raise ValueError("ar and ma must be one-dimensional coefficient lists")
+    if not (np.all(np.isfinite(ar)) and np.all(np.isfinite(ma))):
+        raise ValueError("ar and ma must be finite")
     if not is_stationary(ar):
         raise ValueError(
             f"AR coefficients {ar.tolist()} are non-stationary: the series would explode. "
@@ -73,6 +75,8 @@ class ARMAParams:
 
     def validate(self) -> None:
         check_arma_terms(self.ar, self.ma)
+        if not np.isfinite([self.c, self.sigma]).all():
+            raise ValueError("c and sigma must be finite")
         if self.sigma <= 0:
             raise ValueError("sigma must be positive")
 

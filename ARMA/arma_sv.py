@@ -48,6 +48,8 @@ class ARMASVParams:
 
     def validate(self) -> None:
         check_arma_terms(self.ar, self.ma)
+        if not np.isfinite([self.c, self.mu_x, self.rho, self.sigma_eta]).all():
+            raise ValueError("c, mu_x, rho and sigma_eta must be finite")
         if abs(self.rho) >= 1:
             raise ValueError(
                 f"|rho| = {abs(self.rho)} must be < 1, otherwise the volatility would wander off."

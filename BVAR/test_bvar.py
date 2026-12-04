@@ -144,7 +144,8 @@ def test_sv_innovations_have_fat_tails():
     assert np.mean(x**4) / np.mean(x**2) ** 2 > 3.5
 
 
-@pytest.mark.parametrize("persistence, vol", [(1.0, 0.2), (-1.0, 0.2), (0.9, 0.0), (0.9, -0.1)])
+@pytest.mark.parametrize("persistence, vol", [(1.0, 0.2), (-1.0, 0.2), (0.9, 0.0), (0.9, -0.1),
+                                              (np.nan, 0.2), (0.9, np.nan)])
 def test_sv_invalid_params_raise(params, persistence, vol):
     with pytest.raises(ValueError):
         BVARSVParams(bvar=params, sv_persistence=persistence, sv_vol_of_vol=vol)

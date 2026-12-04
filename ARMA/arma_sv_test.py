@@ -249,6 +249,10 @@ def test_theory_helpers_match_closed_forms():
 
 @pytest.mark.parametrize("kwargs", [
     dict(ar=[1.0]),
+    dict(ma=[np.nan]),
+    dict(mu_x=np.nan),
+    dict(rho=np.nan),
+    dict(sigma_eta=np.nan),
     dict(ar=[0.6, 0.5]),
     dict(rho=1.0),
     dict(rho=-1.0),

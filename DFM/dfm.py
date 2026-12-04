@@ -80,6 +80,11 @@ class DFMParams:
             raise ValueError(f"factor_cov must have shape ({k}, {k})")
         if not np.allclose(self.factor_cov, self.factor_cov.T):
             raise ValueError("factor_cov must be symmetric")
+        arrays = (self.B, self.resid_std, self.factor_coefs, self.factor_cov)
+        if not all(np.all(np.isfinite(a)) for a in arrays):
+            raise ValueError("B, resid_std, factor_coefs and factor_cov must be finite")
+        if not np.isfinite([self.shock_scale, self.resid_scale]).all():
+            raise ValueError("shock_scale and resid_scale must be finite")
         if self.shock_scale < 0 or self.resid_scale < 0:
             raise ValueError("shock_scale and resid_scale must be >= 0")
 

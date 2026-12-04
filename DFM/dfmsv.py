@@ -42,6 +42,8 @@ class DFMSVParams:
     def validate(self) -> None:
         if not isinstance(self.dfm, DFMParams):
             raise ValueError("dfm must be a DFMParams")
+        if not np.isfinite([self.sv_persistence, self.sv_vol_of_vol]).all():
+            raise ValueError("sv_persistence and sv_vol_of_vol must be finite")
         if abs(self.sv_persistence) >= 1:
             raise ValueError("abs(sv_persistence) must be less than 1.")
         if self.sv_vol_of_vol <= 0:

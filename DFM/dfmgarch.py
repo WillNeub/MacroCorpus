@@ -42,6 +42,8 @@ class DFMGARCHParams:
     def validate(self) -> None:
         if not isinstance(self.dfm, DFMParams):
             raise ValueError("dfm must be a DFMParams")
+        if not np.isfinite([self.garch_alpha, self.garch_beta]).all():
+            raise ValueError("garch_alpha and garch_beta must be finite")
         if self.garch_alpha < 0 or self.garch_beta < 0:
             raise ValueError("garch_alpha and garch_beta must be >= 0")
         if self.garch_alpha + self.garch_beta >= 1:
