@@ -8,7 +8,20 @@ Tests and visualizations for arma_garch.py.
 import numpy as np
 import pytest
 
-from ARMA.arma_garch import generate_arma_garch
+from dataclasses import FrozenInstanceError
+
+from ARMA.arma_garch import ARMAGARCHParams, garch_innovations, simulate_arma_garch
+
+
+def generate_batch(ar=(), ma=(), n=400, n_series=1, c=0.0, omega=0.1, alpha=0.1, beta=0.8,
+                   burn_in=100, seed=None):
+    """Test helper: n_series independent simulate_arma_garch draws from one rng, shape (n_series, n).
+
+    Batching will live in shared code later; this only keeps the statistical tests compact.
+    """
+    params = ARMAGARCHParams(ar=ar, ma=ma, c=c, omega=omega, alpha=alpha, beta=beta)
+    rng = np.random.default_rng(seed)
+    return np.stack([simulate_arma_garch(params, n, burn_in, rng) for _ in range(n_series)])
 
 
 # ---------------------------------------------------------------------------
@@ -89,7 +102,7 @@ N, N_SERIES, SEED = 5000, 200, 123
 @pytest.fixture(scope="module")
 def garch_sim():
     return {
-        name: generate_arma_garch(omega=om, alpha=a, beta=b, n=N, n_series=N_SERIES, seed=SEED)
+        name: generate_batch(omega=om, alpha=a, beta=b, n=N, n_series=N_SERIES, seed=SEED)
         for name, om, a, b in GARCH_CASES
     }
 
@@ -97,7 +110,7 @@ def garch_sim():
 @pytest.fixture(scope="module")
 def arma_garch_sim():
     return {
-        name: generate_arma_garch(ar=ar, ma=ma, c=c, omega=om, alpha=a, beta=b,
+        name: generate_batch(ar=ar, ma=ma, c=c, omega=om, alpha=a, beta=b,
                                   n=N, n_series=N_SERIES, seed=SEED)
         for name, ar, ma, c, om, a, b in ARMA_GARCH_CASES
     }
@@ -109,13 +122,13 @@ def arma_garch_sim():
 
 @pytest.mark.parametrize("n, n_series", [(1, 1), (10, 1), (400, 5), (50, 100)])
 def test_output_shape(n, n_series):
-    data = generate_arma_garch(ar=[0.5], ma=[0.3], n=n, n_series=n_series, seed=0)
+    data = generate_batch(ar=[0.5], ma=[0.3], n=n, n_series=n_series, seed=0)
     assert data.shape == (n_series, n)
 
 
 def test_pure_garch_shape():
     """No AR/MA terms still works (m is forced to at least 1)."""
-    assert generate_arma_garch(n=10, seed=0).shape == (1, 10)
+    assert generate_batch(n=10, seed=0).shape == (1, 10)
 
 
 @pytest.mark.parametrize("name, ar, ma, c, om, a, b", ARMA_GARCH_CASES, ids=ARMA_GARCH_IDS)
@@ -124,19 +137,19 @@ def test_output_is_finite(arma_garch_sim, name, ar, ma, c, om, a, b):
 
 
 def test_same_seed_reproducible():
-    a = generate_arma_garch(ar=[0.5], ma=[0.3], n=100, n_series=3, seed=7)
-    b = generate_arma_garch(ar=[0.5], ma=[0.3], n=100, n_series=3, seed=7)
+    a = generate_batch(ar=[0.5], ma=[0.3], n=100, n_series=3, seed=7)
+    b = generate_batch(ar=[0.5], ma=[0.3], n=100, n_series=3, seed=7)
     np.testing.assert_array_equal(a, b)
 
 
 def test_different_seeds_differ():
-    a = generate_arma_garch(ar=[0.5], n=100, seed=1)
-    b = generate_arma_garch(ar=[0.5], n=100, seed=2)
+    a = generate_batch(ar=[0.5], n=100, seed=1)
+    b = generate_batch(ar=[0.5], n=100, seed=2)
     assert not np.allclose(a, b)
 
 
 def test_series_in_batch_differ():
-    data = generate_arma_garch(ar=[0.5], n=100, n_series=2, seed=0)
+    data = generate_batch(ar=[0.5], n=100, n_series=2, seed=0)
     assert not np.allclose(data[0], data[1])
 
 
@@ -172,7 +185,7 @@ def test_squared_shock_acf(garch_sim, name, om, a, b):
 
 def test_alpha_zero_is_constant_variance():
     """alpha = 0 removes the feedback: normal shocks, no clustering."""
-    e = generate_arma_garch(omega=0.2, alpha=0.0, beta=0.8, n=N, n_series=N_SERIES, seed=SEED)
+    e = generate_batch(omega=0.2, alpha=0.0, beta=0.8, n=N, n_series=N_SERIES, seed=SEED)
     assert e.var() == pytest.approx(1.0, rel=0.02)
     assert sample_kurtosis(e) == pytest.approx(3.0, abs=0.05)
     np.testing.assert_allclose(sample_acf(e**2, 3)[1:], 0.0, atol=0.01)
@@ -224,12 +237,47 @@ def test_theory_helpers_match_closed_forms():
     dict(alpha=-0.1),
     dict(beta=-0.1),
     dict(n=0),
-    dict(n_series=0),
     dict(burn_in=-1),
 ])
 def test_invalid_inputs_raise(kwargs):
     with pytest.raises(ValueError):
-        generate_arma_garch(**kwargs)
+        generate_batch(**kwargs)
+
+
+# ---------------------------------------------------------------------------
+# Generator format: Params dataclass, innovations, single-series simulate
+# ---------------------------------------------------------------------------
+
+def test_simulate_returns_single_1d_series():
+    params = ARMAGARCHParams(ar=[0.5], ma=[0.3], c=0.0, omega=0.1, alpha=0.1, beta=0.8)
+    y = simulate_arma_garch(params, 50, 10, np.random.default_rng(0))
+    assert isinstance(y, np.ndarray)
+    assert y.shape == (50,)
+
+
+def test_params_are_frozen():
+    params = ARMAGARCHParams(ar=[], ma=[], c=0.0, omega=0.1, alpha=0.1, beta=0.8)
+    with pytest.raises(FrozenInstanceError):
+        params.alpha = 0.2
+
+
+def test_params_long_run_variance():
+    params = ARMAGARCHParams(ar=[], ma=[], c=0.0, omega=0.2, alpha=0.1, beta=0.7)
+    assert params.long_run_variance == pytest.approx(1.0)
+
+
+def test_burn_in_drops_leading_steps():
+    params = ARMAGARCHParams(ar=[0.5], ma=[0.3], c=1.0, omega=0.1, alpha=0.1, beta=0.8)
+    with_burn = simulate_arma_garch(params, 40, 25, np.random.default_rng(9))
+    without = simulate_arma_garch(params, 65, 0, np.random.default_rng(9))
+    np.testing.assert_array_equal(with_burn, without[25:])
+
+
+def test_garch_innovations_alpha_zero_is_scaled_noise():
+    z = np.random.default_rng(1).standard_normal(20)
+    eps = garch_innovations(0.2, 0.0, 0.8, z, 1)
+    assert eps[0] == 0.0
+    np.testing.assert_allclose(eps[1:], z[1:])  # h stays at 0.2 / (1 - 0.8) = 1
 
 
 # ---------------------------------------------------------------------------
@@ -258,7 +306,7 @@ def plot_examples():
     # so differences in "burstiness" come purely from alpha and beta.
     fig, axes = plt.subplots(3, 2, figsize=(12, 9), sharex=True)
     for ax, (title, kwargs) in zip(axes.flat, examples):
-        y = generate_arma_garch(n=1000, n_series=1, seed=4, **kwargs)[0]
+        y = generate_batch(n=1000, n_series=1, seed=4, **kwargs)[0]
         ar, c = kwargs.get("ar", []), kwargs.get("c", 0.0)
         mu = c / (1 - np.sum(ar))
         ax.plot(y, linewidth=0.7, color="steelblue")
@@ -273,7 +321,7 @@ def plot_examples():
 
     # Figure 2: the GARCH fingerprint. Shocks are uncorrelated, squared shocks are not.
     om, a, b = 0.1, 0.1, 0.8
-    e = generate_arma_garch(omega=om, alpha=a, beta=b, n=5000, n_series=100, seed=5)
+    e = generate_batch(omega=om, alpha=a, beta=b, n=5000, n_series=100, seed=5)
     lags = np.arange(16)
     fig, axes = plt.subplots(1, 3, figsize=(15, 4))
 
