@@ -16,7 +16,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-__all__ = ["RSOUParams", "RSOUPath", "sample_regime_path",
+__all__ = ["RSOUParams", "sample_regime_path",
            "rsou_step_coefficients", "rsou_kernel", "simulate_rsou"]
 
 
@@ -70,14 +70,6 @@ class RSOUParams:
             raise ValueError("pi0 must be non-negative and sum to 1")
 
 
-@dataclass
-class RSOUPath:
-    """Simulated series x and the regime active at each step."""
-
-    x: np.ndarray
-    regimes: np.ndarray
-
-
 def sample_regime_path(P: np.ndarray, pi0: np.ndarray, n_steps: int,
                        rng: np.random.Generator) -> np.ndarray:
     """Draw a Markov-chain regime path of length n_steps."""
@@ -113,10 +105,14 @@ def rsou_kernel(params: RSOUParams, regimes: np.ndarray, eta: np.ndarray) -> np.
 
 
 def simulate_rsou(params: RSOUParams, n_steps: int, burn_in: int,
-                  rng: np.random.Generator) -> RSOUPath:
-    """Simulate one RS-OU series of length n_steps after dropping burn_in steps."""
+                  rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
+    """Simulate one RS-OU series of length n_steps after dropping burn_in steps.
+
+    Returns (x, regimes): the series and the regime active at each step. The regime
+    path is only for debugging and visualization and can be dropped in production.
+    """
     total = n_steps + burn_in
     regimes = sample_regime_path(params.P, params.pi0, total, rng)
     eta = rng.standard_normal(total)
     x = rsou_kernel(params, regimes, eta)
-    return RSOUPath(x=x[burn_in:], regimes=regimes[burn_in:])
+    return x[burn_in:], regimes[burn_in:]

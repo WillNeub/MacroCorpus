@@ -18,7 +18,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-__all__ = ["HHParams", "HHPath", "draw_shocks", "hh_kernel", "aggregate", "simulate_hh"]
+__all__ = ["HHParams", "draw_shocks", "hh_kernel", "aggregate", "simulate_hh"]
 
 
 @dataclass(frozen=True)
@@ -88,14 +88,6 @@ def _check_covariance(S: np.ndarray, name: str) -> None:
         raise ValueError(f"{name} must be positive definite") from err
 
 
-@dataclass
-class HHPath:
-    """Simulated components y (T, n) and aggregate ya (T,)."""
-
-    y: np.ndarray
-    ya: np.ndarray
-
-
 def draw_shocks(Sigma: np.ndarray, n_steps: int, rng: np.random.Generator) -> np.ndarray:
     """Draw n_steps shock vectors nu_t ~ N(0, Sigma)."""
     C = np.linalg.cholesky(Sigma)
@@ -119,8 +111,12 @@ def aggregate(y: np.ndarray, omega: np.ndarray) -> np.ndarray:
 
 
 def simulate_hh(params: HHParams, n_steps: int, burn_in: int,
-                rng: np.random.Generator) -> HHPath:
-    """Simulate components and aggregate for n_steps after dropping burn_in steps."""
+                rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
+    """Simulate components and aggregate for n_steps after dropping burn_in steps.
+
+    Returns (y, ya): components (n_steps, n) and aggregate (n_steps,). The components
+    are only for debugging and visualization and can be dropped in production.
+    """
     total = n_steps + burn_in
     mu_path = np.tile(params.mu, (total, 1))
     nu = draw_shocks(params.Sigma, total, rng)
@@ -132,4 +128,4 @@ def simulate_hh(params: HHParams, n_steps: int, burn_in: int,
         nu[b:] = draw_shocks(params.Sigma_after, total - b, rng)
     y = hh_kernel(params.Gamma, mu_path, nu, params.y0)
     ya = aggregate(y, params.omega)
-    return HHPath(y=y[burn_in:], ya=ya[burn_in:])
+    return y[burn_in:], ya[burn_in:]

@@ -1,65 +1,76 @@
 """
-Code for DFM-SV synthetic data generator
+DFM synthetic panel generator with stochastic-volatility (SV) factor innovations.
 
-Design:
-DFM -> Base class (constant-variance factor shocks)
-DFM_SV -> DFM with stochastic volatility 
+Same DFM as dfm.py, but each factor innovation's log-variance follows an AR(1) around
+the base variance while the correlation between factors is kept fixed:
+
+    h_t = log(d) + phi (h_{t-1} - log(d)) + sigma_h e_t,   e_t ~ N(0, I)
+    u_t = exp(h_t / 2) * (L z_t),                          z_t ~ N(0, I)
+
+d is the diagonal of factor_cov and L L' its correlation matrix.
 """
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
 import numpy as np
-from dfm import DFM
 
-class DFM_SV(DFM):
-    def __init__(self, k_factors = 3, factor_order = 2, maxiter = 80, sv_persistence = 0.95, sv_vol_of_vol = 0.2):
-        """
-        Parameters
-        ----------
-        k_factors, factor_order, maxiter
-            Same as DFM
-        sv_persistence: float
-            phi of the log-volatility AR(1): how sticky volatility is.
-        sv_vol_of_vol: float
-            sigma of the log-volatility AR(1): how violently volatility itself moves. 
-        """
-        super().__init__(k_factors, factor_order, maxiter)
-        self.sv_persistence = sv_persistence
-        self.sv_vol_of_vol = sv_vol_of_vol
+from dfm import DFMParams, check_lengths, dfm_kernel, dfm_measurement, split_covariance
 
-    def _draw_factor_innovations(self, total, rng):
-        # Overrides the _draw_factor_innovations in DFM
+__all__ = ["DFMSVParams", "draw_sv_factor_innovations", "simulate_dfm_sv"]
 
-        # Grab the found cov of the factors
-        cov = np.asarray(self.bundle['var_meta']['cov'], dtype = float)
-        # Grab number of factors
-        k = cov.shape[0]
 
-        # Split cov into base variances + correlation
-        # We only want to change the size of each cov, not the correlation
+@dataclass(frozen=True)
+class DFMSVParams:
+    """Parameters of one DFM-SV panel generator (all supplied by the caller).
 
-        # The variation size
-        base_var = np.clip(np.diag(cov), 1e-12, None)
-        d = np.sqrt(base_var)
-        # The pure correlation matrix
-        corr = cov / np.outer(d, d)
-        corr = np.clip(corr, -1.0, 1.0)
-        try:
-            L = np.linalg.cholesky(corr)
-        except np.linalg.LinAlgError:
-            L = np.eye(k)
+    dfm            : DFMParams for the factor dynamics, loadings and noise
+    sv_persistence : persistence phi of the log-variance, |phi| < 1
+    sv_vol_of_vol  : standard deviation sigma_h of the log-variance shocks, > 0
+    """
 
-        # Log-vol AR(1) settings
-        # Tracking the variation in log space to avoid negative
-        mu = np.log(base_var)
-        phi = self.sv_persistence
-        sig = self.sv_vol_of_vol
+    dfm: DFMParams
+    sv_persistence: float
+    sv_vol_of_vol: float
 
-        # Roll the vol path forward and draw each step's shock
-        u = np.zeros((total, k))
-        h = mu.copy()
-        for t in range(total):
-            # Update the vol
-            h = mu + phi * (h - mu) + sig * rng.standard_normal(k)
-            # Draw the cov shock
-            z = L @ rng.standard_normal(k)
-            # Scale by shock value
-            u[t] = np.exp(h / 2.0) * z
-        return u
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "sv_persistence", float(self.sv_persistence))
+        object.__setattr__(self, "sv_vol_of_vol", float(self.sv_vol_of_vol))
+        self.validate()
+
+    def validate(self) -> None:
+        if not isinstance(self.dfm, DFMParams):
+            raise ValueError("dfm must be a DFMParams")
+        if not np.isfinite([self.sv_persistence, self.sv_vol_of_vol]).all():
+            raise ValueError("sv_persistence and sv_vol_of_vol must be finite")
+        if abs(self.sv_persistence) >= 1:
+            raise ValueError("abs(sv_persistence) must be less than 1.")
+        if self.sv_vol_of_vol <= 0:
+            raise ValueError("sv_vol_of_vol must be positive.")
+
+
+def draw_sv_factor_innovations(cov: np.ndarray, persistence: float, vol_of_vol: float,
+                               total: int, rng: np.random.Generator) -> np.ndarray:
+    """Draw total correlated factor innovations whose log-variances follow an AR(1)."""
+    base_var, L = split_covariance(cov)
+    k = cov.shape[0]
+    mu = np.log(base_var)
+    u = np.zeros((total, k))
+    h = mu.copy()
+    for t in range(total):
+        h = mu + persistence * (h - mu) + vol_of_vol * rng.standard_normal(k)
+        z = L @ rng.standard_normal(k)
+        u[t] = np.exp(h / 2.0) * z
+    return u
+
+
+def simulate_dfm_sv(params: DFMSVParams, n_steps: int, burn_in: int,
+                    rng: np.random.Generator) -> np.ndarray:
+    """Simulate one (n_steps, N) panel after dropping burn_in factor steps."""
+    check_lengths(n_steps, burn_in)
+    dfm = params.dfm
+    u = draw_sv_factor_innovations(dfm.factor_cov, params.sv_persistence, params.sv_vol_of_vol,
+                                   n_steps + burn_in, rng) * dfm.shock_scale
+    factors = dfm_kernel(dfm.factor_coefs, u)[burn_in:]
+    return dfm_measurement(dfm, factors, rng)
