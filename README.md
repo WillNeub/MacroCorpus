@@ -1,6 +1,14 @@
 # MacroCorpus
 Repo for MacroCorpus Paper
 
+## Generator parameterization
+
+The live generators use caller-supplied parameters. See
+[GENERATOR_CALIBRATION.md](./GENERATOR_CALIBRATION.md) for paper-based
+parameter ranges, source-paper benchmarks, documented adaptations, and a
+reproducible procedure for selecting and validating parameters. The guide also
+distinguishes the live simulation kernels from the archived fitters and the
+separate yield calibration experiment below.
 
 ## CalibratingSynthetic: synthetic calibration on FRED-MD yields
 
@@ -94,6 +102,24 @@ figure, an experiment configuration, and a concise experiment report. The
 paper-scale command is substantially more expensive because it requires 40,000
 independent VAR/ICA fits. Pass `--data` and `--output-dir` to use a different
 vintage or output location.
+
+#### Generator-order tuning pilot
+
+To compare ARMA orders, VAR lags, BVAR lag/prior scales, DFM factor/lag counts,
+Hendry–Hubrich DGPs, and RS-OU settings on the same yield block, run from
+`CalibratingSynthetic/`:
+
+```powershell
+.\.venv\Scripts\python.exe -m macrocal.tune_generators
+```
+
+Configurations are chosen on pre-2016 rolling origins and evaluated on
+post-2015 origins. Outputs include per-origin forecasts, per-configuration
+scores, a report, and an RMSE plot in `results/`. This pilot uses expanding
+windows and evaluates the conditional mean of `GS10`; its RS-OU and HH rankings
+are screening evidence, not full-panel distribution calibration. Broader
+FRED-MD panels and additional vintages are needed before generalizing the
+recommended settings.
 
 ### Scope and deviations
 
