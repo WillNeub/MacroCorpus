@@ -37,8 +37,10 @@ methods, and for three amounts of real training data (**full** 1962–2015, **10
 
 Every score is the RMSE relative to the same VAR trained on the window's real data alone
 (**real_ols = 1**; below 1 = the synthetic data helped). `hist_mean` (always forecast the window's
-mean) is the no-model floor. Headline scores leave out forecasts that touch Feb 2020 – Jun 2021
-(COVID), which otherwise dominate the errors; §5 shows why.
+mean) is the no-model floor. Headline scores leave out every forecast whose target month or input
+months fall in Feb 2020 – Jun 2021 (COVID: at h=1 that removes targets Feb 2020 – Aug 2021, more at
+longer horizons), which otherwise dominate the errors; §5 shows why. "Best" generators below are
+picked on these test scores, so they describe this test rather than a selection rule.
 
 The method (windows, VAR, COVID mask, scores) is in `evaluation.py`; the generators and tuning are in
 `connect.py`; both are unit-tested. Expensive steps are cached under `cache/`. Run from `GeneratorEval/`.
@@ -92,7 +94,8 @@ BUDGET = dict(
     nre_chains=4, nre_burn_in=300 if SMOKE else 1000,
 )
 RUN = "smoke" if SMOKE else "quick" if QUICK else "full"
-CACHE = Path("cache") / RUN
+SETTINGS = zlib.crc32(json.dumps([M, R_PANELS, T_SYN, BUDGET, SEED, "standardize-per-window"]).encode())
+CACHE = Path("cache") / f"{RUN}_{SETTINGS:08x}"           # new settings never reuse stale results
 RESULTS = CACHE / "results" if SMOKE else Path("results") / ("quick" if QUICK else "")
 CACHE.mkdir(parents=True, exist_ok=True)
 RESULTS.mkdir(parents=True, exist_ok=True)
@@ -131,8 +134,9 @@ print(f"run={RUN}  groups={GROUPS}  windows={WINDOWS}  cache={CACHE}  results={R
 md("""
 ## §1 Data
 
-FRED-MD (vintage 2026-10), each series transformed by its FRED-MD code and standardized with its
-1962-07..2015-12 mean and standard deviation (a fixed rescaling; no test data is used).
+FRED-MD (vintage 2026-10), each series transformed by its FRED-MD code. Each window is standardized
+with **its own** mean and standard deviation (the test data uses the same constants), so a short
+window carries no information from the longer history.
 """)
 
 code("""
@@ -147,14 +151,13 @@ BLOCKS = {
     8: ("Stock market", ["S&P 500", "VIXCLSx", "S&P div yield", "S&P PE ratio"]),
 }
 raw = load_fredmd_transformed(series=[s for _, members in BLOCKS.values() for s in members])
-fit_period = ev.window(raw, "full")
-assert not fit_period.isna().any().any(), "the training period must be complete"
-Z = (raw - fit_period.mean()) / fit_period.std()
+assert not ev.window(raw, "full").isna().any().any(), "the training period must be complete"
+Z = {w: ev.standardize(raw, w) for w in WINDOWS}       # window -> all months, in that window's units
 
 
 def block(g, w):
     \"\"\"Real training data of group g in window w (dated frame, 4 columns).\"\"\"
-    return ev.window(Z, w)[BLOCKS[g][1]]
+    return ev.window(Z[w], w)[BLOCKS[g][1]]
 
 
 pd.DataFrame({"group": g, "name": BLOCKS[g][0], "series": ", ".join(BLOCKS[g][1])} for g in GROUPS).set_index("group")
@@ -274,15 +277,15 @@ for w in WINDOWS:
                     MODELS[(w, g, name, method, "aug")] = ev.augmented(X_real, Y_real, X_syn, Y_syn, AUG_RATIO)
 
 frames = []
-for g in GROUPS:
+for w, g in [(w, g) for w in WINDOWS for g in GROUPS]:
     members = BLOCKS[g][1]
-    context = Z[members].ffill()                   # only past values are carried forward
-    positions = Z.index.get_indexer(ORIGINS)
+    context = Z[w][members].ffill()                # only past values are carried forward
+    positions = Z[w].index.get_indexer(ORIGINS)
     assert all(context.index[i] == origin for i, origin in zip(positions, ORIGINS)), "history ends at the origin"
     history = np.stack([context.to_numpy()[i - ev.LAGS + 1:i + 1] for i in positions])
-    targets = {h: Z[members].reindex(ORIGINS + pd.DateOffset(months=h)).to_numpy() for h in HORIZONS}
-    for (w, group, name, method, variant), B in MODELS.items():
-        if group == g:
+    targets = {h: Z[w][members].reindex(ORIGINS + pd.DateOffset(months=h)).to_numpy() for h in HORIZONS}
+    for (window_, group, name, method, variant), B in MODELS.items():
+        if group == g and window_ == w:
             predictions = ev.forecast(B, history, HORIZONS)
             for h in HORIZONS:
                 frames.append(pd.DataFrame({
@@ -299,15 +302,18 @@ md("""
 
 Relative RMSE per series and horizon → geometric mean over the group's 4 series × 4 horizons →
 geometric mean over groups. Computed on three samples: all forecasts, **ex-COVID** (the headline) and
-COVID only (17 months; descriptive). The table: each generator's ex-COVID score, geometric mean over
-the 5 tuning methods.
+COVID only (the forecasts the mask removes; descriptive). The table: each generator's ex-COVID score,
+geometric mean over its tuning methods; `cells` counts the (method, group) scores behind it, and a
+generator with fewer than the others (a failed tuning cell) is flagged.
 """)
 
 code("""
 SAMPLES = {"all": forecasts, "ex-COVID": forecasts[~forecasts["covid"]], "COVID only": forecasts[forecasts["covid"]]}
 group_scores, overall = [], []
 for sample, part in SAMPLES.items():
-    groups, total = ev.scores(ev.relative_rmse(part))
+    rel = ev.relative_rmse(part)
+    assert rel["rel"].notna().all(), "every score needs a real_ols baseline"
+    groups, total = ev.scores(rel)
     group_scores.append(groups.assign(sample=sample))
     overall.append(total.assign(sample=sample))
 group_scores, overall = pd.concat(group_scores), pd.concat(overall)
@@ -315,8 +321,13 @@ group_scores, overall = pd.concat(group_scores), pd.concat(overall)
 HEADLINE = "ex-COVID"
 corpora = overall[(overall["sample"] == HEADLINE) & overall["variant"].isin(["syn", "aug"])]
 floor = overall[(overall["sample"] == HEADLINE) & (overall["variant"] == "hist_mean")].set_index("window")["score"]
-by_generator = (corpora.groupby(["window", "variant", "generator"])["score"].apply(ev.geomean)
-                .rename("score").reset_index())
+by_generator = (corpora.groupby(["window", "variant", "generator"])
+                .agg(score=("score", ev.geomean), cells=("n_groups", "sum")).reset_index())
+complete = len(METHODS) * len(GROUPS)
+incomplete = by_generator[by_generator["cells"] < complete]
+if len(incomplete):
+    print(f"Incomplete (fewer than {complete} method x group scores; failed tuning):")
+    display(incomplete)
 by_generator.pivot_table(index="generator", columns=["variant", "window"], values="score")[
     [(v, w) for v in ("syn", "aug") for w in WINDOWS]].reindex(list(connect.GENS)).round(3)
 """)
@@ -326,8 +337,9 @@ md("""
 
 ### Does synthetic data help, and more so when real data is scarce?
 
-Each dot is one generator's score (geometric mean over the 5 tuning methods and the groups) for one
+Each dot is one generator's score (geometric mean over its tuning methods and the groups) for one
 training window. Left of the line at 1 = better than the VAR trained on the same real data alone.
+Rows are sorted by the 5y aug score.
 """)
 
 code("""
@@ -342,7 +354,7 @@ for ax, variant in zip(axes, ("syn", "aug")):
     y = np.arange(len(rows))
     ax.hlines(y, table.min(axis=1), table.max(axis=1), color=GRID, lw=3, zorder=1)
     for w in WINDOWS:
-        ax.scatter(table[w], y, s=60, color=WINDOW_COLORS[w], label=f"{w} ({len(ev.window(Z, w))} months)", zorder=3,
+        ax.scatter(table[w], y, s=60, color=WINDOW_COLORS[w], label=f"{w} ({len(ev.window(Z[w], w))} months)", zorder=3,
                    edgecolor="white", linewidth=1.5)
     ax.axvline(1.0, color=INK2, lw=1)
     ax.axhline(len(order) - 0.5, color=GRID, lw=1)
@@ -366,16 +378,15 @@ def best(variant, w):
 lines = []
 for w in WINDOWS:
     (syn_name, syn_score, syn_count), (aug_name, aug_score, aug_count) = best("syn", w), best("aug", w)
-    lines.append(f"* **{w}**: aug best {aug_name} {aug_score:.3f} ({aug_count} of {len(connect.GENS)} generators "
-                 f"below 1); syn best {syn_name} {syn_score:.3f} ({syn_count} below 1); hist_mean {floor[w]:.3f}.")
-display(Markdown("**Takeaway.**\\n" + "\\n".join(lines)))
+    lines.append(f"* **{w}**: aug lowest {aug_name} {aug_score:.3f} ({aug_count} of {len(connect.GENS)} generators "
+                 f"below 1); syn lowest {syn_name} {syn_score:.3f} ({syn_count} below 1); hist_mean {floor[w]:.3f}.")
+display(Markdown("**Takeaway** (lowest = picked on test scores, descriptive).\\n" + "\\n".join(lines)))
 """)
 
 md("""
 ### Does the tuning method matter?
 
-Shortest window (where tuning has the most to add). Grey dots: the 10 generators; black: their
-geometric mean.
+Shortest window (5y). Grey dots: the 10 generators; black: their geometric mean.
 """)
 
 code("""
@@ -403,8 +414,9 @@ FIGS["tuning_methods"] = fig
 md("""
 ### Why COVID is scored separately
 
-One-month-ahead squared error of the real-data VAR and of `hist_mean` (full window), averaged over
-all series, by target month. Shaded: the months whose forecasts touch Feb 2020 – Jun 2021.
+One-month-ahead squared error of the real-data VAR and of `hist_mean`, both trained on the full
+window, averaged over all series, by target month. Shaded: target months of the h=1 forecasts the
+COVID mask removes (Feb 2020 – Aug 2021: the target or an input month is in Feb 2020 – Jun 2021).
 """)
 
 code("""
@@ -420,14 +432,14 @@ ax.plot(monthly.index, monthly["hist_mean"], color=INK2, lw=1, ls="--", label="h
 ax.set_yscale("log")
 ax.set_ylabel("squared error (log scale)")
 ax.legend(loc="upper right", fontsize=8)
-ax.set_title(f"COVID months carry {share['real_ols']:.0%} of the real-data VAR's one-month squared error "
-             f"({covid_targets.nunique()} of {len(monthly)} months)")
+ax.set_title(f"Full window: the masked months carry {share['real_ols']:.0%} of the real-data VAR's one-month "
+             f"squared error ({covid_targets.nunique()} of {len(monthly)} months)")
 fig.tight_layout()
 FIGS["covid_errors"] = fig
 """)
 
 code("""
-# Does leaving COVID out change the conclusion? Median generator score per sample and window.
+# Does leaving COVID out change the conclusion? Median over all generator x method scores (hist_mean: its one score).
 summary = (overall[overall["variant"].isin(["syn", "aug", "hist_mean"])]
            .groupby(["sample", "window", "variant"])["score"].median().unstack("variant"))
 summary.reindex(pd.MultiIndex.from_product([list(SAMPLES), WINDOWS]))[["syn", "aug", "hist_mean"]].round(3)
@@ -438,8 +450,9 @@ md("""
 
 Diebold–Mariano tests (one-month horizon, ex-COVID) of each generator's `pointfit` corpus against
 `real_ols`, per window: loss = squared error averaged over groups and series at each origin;
-Newey–West variance with 11 lags and the Harvey–Leybourne–Newbold correction. Negative statistic =
-the corpus forecasts better. Descriptive: many tests, no multiple-testing correction. Table: p-values.
+Newey–West variance with 11 lags and the Harvey–Leybourne–Newbold correction (the masked COVID months
+leave a gap that the variance treats as adjacent; a small distortion). Negative statistic = the corpus
+forecasts better. Descriptive: many tests, no multiple-testing correction. Table: p-values.
 """)
 
 code("""

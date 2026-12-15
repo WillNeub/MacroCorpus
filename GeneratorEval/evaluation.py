@@ -37,6 +37,13 @@ def window(frame: pd.DataFrame, name: str) -> pd.DataFrame:
     return frame.loc[start:FIT_END]
 
 
+def standardize(frame: pd.DataFrame, name: str) -> pd.DataFrame:
+    """Standardize every row with the mean and standard deviation of window `name` only, so a
+    short window carries no information from the longer history (test data uses the same constants)."""
+    inside = window(frame, name)
+    return (frame - inside.mean()) / inside.std()
+
+
 # ---------------------------------------------------------------- the VAR
 
 def lagged(panel: np.ndarray, lags: int = LAGS) -> tuple[np.ndarray, np.ndarray]:
