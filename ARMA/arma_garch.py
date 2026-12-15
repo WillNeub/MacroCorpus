@@ -72,7 +72,8 @@ def fit_arma_garch(x, info=None):
     """Point-fit ARMA(2,1)-GARCH(1,1); returns the kwargs of generate_arma_garch.
 
     Fits the ARMA part with fit_arma, then a zero-mean GARCH(1,1) (`arch`) on its
-    residuals. If alpha + beta >= 0.995 both are scaled by 0.99 / (alpha + beta).
+    residuals. If alpha + beta >= 0.995 both are scaled by 0.99 / (alpha + beta)
+    and omega is reset so the unconditional variance equals the residual variance.
     If the GARCH fit fails, alpha = 0.05 and beta = 0.90 with the residual variance.
     """
     from arch import arch_model
@@ -93,4 +94,6 @@ def fit_arma_garch(x, info=None):
     if alpha + beta >= MAX_GARCH_PERSISTENCE:
         shrink = 0.99 / (alpha + beta)
         alpha, beta = alpha * shrink, beta * shrink
+        # keep the unconditional variance omega / (1 - alpha - beta) at the residual variance
+        omega = float(np.var(resid)) * (1.0 - alpha - beta)
     return dict(ar=arma["ar"], ma=arma["ma"], c=arma["c"], omega=omega, alpha=alpha, beta=beta)

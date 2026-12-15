@@ -59,6 +59,15 @@ def test_fit_arma_garch_recovers_garch11():
     generate_arma_garch(**fit, n=50, seed=0)
 
 
+def test_fit_arma_garch_cap_keeps_the_residual_variance():
+    # near-IGARCH data: the alpha + beta cap fires and must not shrink the variance
+    x = generate_arma_garch(ar=[], omega=0.002, alpha=0.2, beta=0.799, n=3000, seed=9)[0]
+    fit = fit_arma_garch(x)
+    persistence = fit["alpha"] + fit["beta"]
+    assert persistence < 0.995
+    assert fit["omega"] / (1.0 - persistence) == pytest.approx(np.var(x), rel=0.3)
+
+
 def test_fit_arma_sv_recovers_volatility_persistence():
     x = generate_arma_sv(ar=[0.5], mu_x=0.0, rho=0.95, sigma_eta=0.3, n=5000, seed=4)[0]
     fit = fit_arma_sv(x)
