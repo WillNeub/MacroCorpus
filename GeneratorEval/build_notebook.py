@@ -362,7 +362,8 @@ for ax, variant in zip(axes, ("syn", "aug")):
     ax.set_xlabel("RMSE relative to the real-data VAR (ex-COVID)")
     ax.set_title({"syn": "syn: VAR trained on synthetic data only", "aug": "aug: synthetic + real"}[variant])
     ax.grid(axis="y", visible=False)
-axes[1].legend(title="real training data", loc="lower right", fontsize=8, title_fontsize=8)
+axes[1].legend(title="real training data", loc="upper left", bbox_to_anchor=(1.0, 1.0), fontsize=8,
+               title_fontsize=8)
 fig.suptitle("Synthetic data vs real data alone, by amount of real data", x=0.01, ha="left", fontweight="bold")
 fig.tight_layout()
 FIGS["help_by_window"] = fig
