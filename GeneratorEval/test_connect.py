@@ -220,6 +220,31 @@ def test_dyn_knob_changes_persistence(anchors):
     assert lag1(fast) < lag1(slow)
 
 
+VOLATILITY_SETTINGS = [
+    ("ARMA-GARCH", {"garch_persist": 0.6}),
+    ("ARMA-GARCH", {"garch_persist": 0.99}),
+    ("ARMA-SV", {"sv_rho": 0.97, "sv_sigma": 0.5}),
+    ("DFM-SV", {"sv_persistence": 0.97, "sv_vol_of_vol": 0.5}),
+    ("BVAR-SV", {"sv_persistence": 0.97, "sv_vol_of_vol": 0.5}),
+]
+
+
+@pytest.mark.parametrize("name, overrides", VOLATILITY_SETTINGS)
+def test_volatility_knobs_keep_the_variance_level(anchors, name, overrides):
+    """Persistence knobs must not also act as a scale knob (that confounds tuning)."""
+    gen, anchor = connect.GENS[name], anchors[name]
+    base = gen.anchor_knobs(anchor)
+    moved = base.copy()
+    for knob, value in overrides.items():
+        moved[gen.knobs.index(knob)] = value
+
+    def mean_variance(theta):
+        return np.mean([gen.simulate(anchor, theta, 20000, seed=s).var(axis=0).mean() for s in (1, 2)])
+
+    ratio = mean_variance(moved) / mean_variance(base)
+    assert 1 / 3 < ratio < 3, f"variance changed {ratio:.2f}x"
+
+
 # ---------------------------------------------------------------- tuning wrapper
 
 SMALL_BUDGET = {

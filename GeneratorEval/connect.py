@@ -118,6 +118,27 @@ def dyn_range(radius: float) -> tuple[float, float]:
     return DYN_LOW, max(high, 1.0)
 
 
+def sv_log_variance(rho: float | np.ndarray, sigma: float | np.ndarray) -> float | np.ndarray:
+    """Stationary variance v of an AR(1) log-variance; SV inflates E[eps^2] by exp(v / 2)."""
+    return np.asarray(sigma) ** 2 / (1.0 - np.asarray(rho) ** 2)
+
+
+def _sv_level_correction(k: dict, anchor: Anchor) -> float:
+    """Variance multiplier that undoes the SV inflation a knob change would add (1 at the anchor)."""
+    if "sv_persistence" not in k:
+        return 1.0
+    moved = sv_log_variance(k["sv_persistence"], k["sv_vol_of_vol"])
+    fitted = sv_log_variance(anchor.values["sv_persistence"], anchor.values["sv_vol_of_vol"])
+    return float(np.exp(-(moved - fitted) / 2.0))
+
+
+def _keep_mean(intercept: np.ndarray, old_lags: list[np.ndarray], new_lags: list[np.ndarray]) -> np.ndarray:
+    """Intercept that keeps the VAR mean (I - sum A)^-1 c when the lags change."""
+    eye = np.eye(len(intercept))
+    mean = np.linalg.solve(eye - sum(old_lags), intercept)
+    return (eye - sum(new_lags)) @ mean
+
+
 def _seeds(rng: np.random.Generator, n: int) -> list[int]:
     return [int(s) for s in rng.integers(0, np.iinfo(np.int32).max, size=n)]
 
@@ -223,7 +244,9 @@ def _sim_arma_garch(anchor: Anchor, k: dict, n_steps: int, rng: np.random.Genera
         total = p["alpha"] + p["beta"]
         share = p["alpha"] / total if total > 1e-8 else 0.1
         persist = float(np.clip(total + shift, 0.01, MAX_GARCH_PERSIST))
-        return generate_arma_garch(**_arma_mean_part(p, k["dyn"]), omega=p["omega"] * k["scale"] ** 2,
+        unconditional = p["omega"] / (1.0 - total)       # held fixed: persistence is not a scale knob
+        omega = unconditional * (1.0 - persist) * k["scale"] ** 2
+        return generate_arma_garch(**_arma_mean_part(p, k["dyn"]), omega=omega,
                                    alpha=persist * share, beta=persist * (1.0 - share),
                                    n=n_steps, burn_in=BURN_IN, seed=seed)[0]
 
@@ -235,10 +258,13 @@ def _sim_arma_sv(anchor: Anchor, k: dict, n_steps: int, rng: np.random.Generator
     sigma_ratio = k["sv_sigma"] / anchor.values["sv_sigma"]
 
     def one(p: dict, seed: int) -> np.ndarray:
-        return generate_arma_sv(**_arma_mean_part(p, k["dyn"]), mu_x=p["mu_x"] + 2.0 * math.log(k["scale"]),
-                                rho=float(np.clip(p["rho"] + rho_shift, 0.0, 0.99)),
-                                sigma_eta=max(p["sigma_eta"] * sigma_ratio, 1e-3),
-                                n=n_steps, burn_in=BURN_IN, seed=seed)[0]
+        rho = float(np.clip(p["rho"] + rho_shift, 0.0, 0.99))
+        sigma_eta = max(p["sigma_eta"] * sigma_ratio, 1e-3)
+        # hold E[eps^2] at the fit: undo the change in SV inflation exp(v / 2)
+        level = -(sv_log_variance(rho, sigma_eta) - sv_log_variance(p["rho"], p["sigma_eta"])) / 2.0
+        return generate_arma_sv(**_arma_mean_part(p, k["dyn"]),
+                                mu_x=p["mu_x"] + 2.0 * math.log(k["scale"]) + level,
+                                rho=rho, sigma_eta=sigma_eta, n=n_steps, burn_in=BURN_IN, seed=seed)[0]
 
     return _stack_series(one, anchor.params, rng)
 
@@ -354,6 +380,8 @@ def _sim_dfm(anchor: Anchor, k: dict, n_steps: int, rng: np.random.Generator) ->
     model = copy.deepcopy(anchor.params)
     _set_factor_lags(model, scale_lags(_factor_lags(model), k["dyn"]))
     _apply_volatility(model, k, share=anchor.values.get("garch_share", 0.1))
+    meta = model.bundle["var_meta"]
+    meta["cov"] = np.asarray(meta["cov"], dtype=float) * _sv_level_correction(k, anchor)
     return model.generate(n_steps, BURN_IN, rng, shock_scale=k["shock_scale"],
                           resid_scale=k["resid_scale"])
 
@@ -392,8 +420,13 @@ def _fit_bvar_block(block: pd.DataFrame, cls: type) -> Anchor:
 
 def _sim_bvar(anchor: Anchor, k: dict, n_steps: int, rng: np.random.Generator) -> np.ndarray:
     model = copy.deepcopy(anchor.params)
-    _set_coefficient_lags(model.bundle, scale_lags(_coefficient_lags(model.bundle), k["dyn"]))
-    model.bundle["covariance"] = model.bundle["covariance"] * k["scale"] ** 2
+    old_lags = _coefficient_lags(model.bundle)
+    new_lags = scale_lags(old_lags, k["dyn"])
+    _set_coefficient_lags(model.bundle, new_lags)
+    coefficients = model.bundle["coefficients"].copy()
+    coefficients[0] = _keep_mean(coefficients[0], old_lags, new_lags)
+    model.bundle["coefficients"] = coefficients
+    model.bundle["covariance"] = model.bundle["covariance"] * k["scale"] ** 2 * _sv_level_correction(k, anchor)
     _apply_volatility(model, k)
     return model.generate(n_steps, burn_in=BURN_IN, rng=rng)
 
@@ -411,10 +444,11 @@ def _fit_hh_block(block: pd.DataFrame) -> Anchor:
 def _sim_hh(anchor: Anchor, k: dict, n_steps: int, rng: np.random.Generator) -> np.ndarray:
     p = anchor.params
     Sigma = p.Sigma * k["scale"] ** 2
-    changes = dict(G=p.G * k["dyn"], Sigma=Sigma)
+    mu = _keep_mean(p.mu, [p.Gamma], [p.Gamma * k["dyn"]])
+    changes = dict(G=p.G * k["dyn"], mu=mu, Sigma=Sigma)
     if k["break_size"] > 0:
         changes.update(break_at=n_steps // 2, Sigma_after=Sigma,
-                       mu_after=p.mu + k["break_size"] * np.sqrt(np.diag(Sigma)))
+                       mu_after=mu + k["break_size"] * np.sqrt(np.diag(Sigma)))
     return simulate_hh(dataclasses.replace(p, **changes), n_steps, BURN_IN, rng).y
 
 
@@ -489,7 +523,7 @@ def _tune_prior(gen, anchor, space, M, rng) -> tuple[np.ndarray, dict]:
                 gen.simulate(anchor, theta, PRIOR_CHECK_STEPS, _seeds(rng, 1)[0])
                 draws.append(theta)
                 break
-            except (ValueError, np.linalg.LinAlgError):
+            except (ValueError, RuntimeError, FloatingPointError, np.linalg.LinAlgError):
                 rejected += 1
         else:
             raise RuntimeError(f"{gen.name}: {PRIOR_MAX_TRIES} prior draws in a row were rejected")

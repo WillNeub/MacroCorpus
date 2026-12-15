@@ -70,7 +70,7 @@ def fit_arma(x, p=2, q=1, info=None):
     """Point-fit an ARMA(p, q) with a constant; returns the kwargs of generate_arma.
 
     statsmodels' `const` is the process mean mu, so c = mu * (1 - sum(ar)).
-    Falls back to an AR(1) if the fit fails or is not stationary, then applies
+    Falls back to an AR(1) (then white noise) if the fit fails or is not stationary, then applies
     the stationarity guard (companion radius <= 0.98). If `info` is a dict it
     receives the flags `fallback` and `guard`.
     """
@@ -82,7 +82,10 @@ def fit_arma(x, p=2, q=1, info=None):
             raise ValueError("non-stationary ARMA fit")
     except FIT_ERRORS:
         fallback = True
-        mean, ar, ma, sigma2 = _arima_fit(x, 1, 0)
+        try:
+            mean, ar, ma, sigma2 = _arima_fit(x, 1, 0)
+        except FIT_ERRORS:  # last resort: white noise around the sample mean
+            mean, ar, ma, sigma2 = float(np.mean(x)), np.zeros(0), np.zeros(0), float(np.var(x))
     ar, guarded = guard_ar(ar)
     if info is not None:
         info.update(fallback=fallback, guard=guarded)

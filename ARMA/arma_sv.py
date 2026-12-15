@@ -7,6 +7,7 @@ from utils import arma_residuals, is_stationary
 
 LOG_CHI2_MEAN = 1.27       # -E[log z^2] for z ~ N(0, 1)
 SV_FALLBACK = (0.9, 0.2)   # (rho, sigma_eta) when the SV fit fails
+SIGMA_ETA_BOUNDS = (0.05, 1.0)  # an iid heavy-tailed series otherwise pushes sigma_eta to ~2
 
 
 def generate_arma_sv(ar=(), ma=(), n=400, n_series=1, c=0.0,
@@ -71,8 +72,8 @@ def fit_arma_sv(x, info=None):
     """Point-fit ARMA(2,1)-SV by quasi-likelihood; returns the kwargs of generate_arma_sv.
 
     Fits the ARMA part with fit_arma, then an AR(1) plus measurement error on
-    z = log(resid^2 + 1e-6). rho is clipped to [0, 0.99], sigma_eta is at least
-    0.05 and mu_x = mean(z) + 1.27. If the SV fit fails, rho = 0.9 and sigma_eta = 0.2.
+    z = log(resid^2 + 1e-6). rho is clipped to [0, 0.99], sigma_eta to [0.05, 1]
+    and mu_x = mean(z) + 1.27. If the SV fit fails, rho = 0.9 and sigma_eta = 0.2.
     """
     from statsmodels.tsa.statespace.sarimax import SARIMAX
 
@@ -88,7 +89,7 @@ def fit_arma_sv(x, info=None):
         if not np.isfinite([rho, sigma2]).all():
             raise ValueError("SV fit returned non-finite parameters")
         rho = float(np.clip(rho, 0.0, 0.99))
-        sigma_eta = float(max(np.sqrt(max(sigma2, 0.0)), 0.05))
+        sigma_eta = float(np.clip(np.sqrt(max(sigma2, 0.0)), *SIGMA_ETA_BOUNDS))
     except FIT_ERRORS:
         info["fallback"] = True
         rho, sigma_eta = SV_FALLBACK
