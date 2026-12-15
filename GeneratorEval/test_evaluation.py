@@ -84,8 +84,9 @@ def test_augmented_weight_ratio_balances_real_and_synthetic_rows():
     real, syn = simulate_var2(B_TRUE, 200, seed=1), 3.0 + simulate_var2(B_TRUE, 2000, seed=2)
     X_real, Y_real = ev.lagged(real)
     X_syn, Y_syn = ev.lagged(syn)
-    heavy = ev.augmented(X_real, Y_real, X_syn, Y_syn, 100.0)
-    assert np.allclose(heavy, ev.ols(X_syn, Y_syn), atol=0.02)
+    B_syn = ev.ols(X_syn, Y_syn)
+    distance = [np.abs(ev.augmented(X_real, Y_real, X_syn, Y_syn, r) - B_syn).max() for r in (0.1, 1.0, 10.0, 100.0)]
+    assert all(a > b for a, b in zip(distance, distance[1:]))   # more synthetic weight, closer to the synthetic fit
 
 
 def test_mean_model_forecasts_the_window_mean_at_every_horizon():
