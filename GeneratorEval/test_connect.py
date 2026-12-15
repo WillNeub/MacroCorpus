@@ -135,13 +135,16 @@ def test_guard_lags_caps_the_radius():
 
 @pytest.fixture(scope="module")
 def block():
-    """A standardized 4-series VAR(1) block with a monthly DatetimeIndex."""
+    """A standardized 4-series VAR(1) block with heavy-tailed (t4) shocks, like macro data.
+
+    ICA-based MDI needs non-Gaussian shocks to identify the structural impact.
+    """
     rng = np.random.default_rng(11)
     gamma = np.array([[0.6, 0.1, 0.0, 0.0], [0.1, 0.5, 0.1, 0.0],
                       [0.0, 0.1, 0.4, 0.1], [0.0, 0.0, 0.1, 0.3]])
     y = np.zeros((400, 4))
     for t in range(1, len(y)):
-        y[t] = gamma @ y[t - 1] + rng.standard_normal(4)
+        y[t] = gamma @ y[t - 1] + rng.standard_t(4, size=4)
     y = (y - y.mean(axis=0)) / y.std(axis=0)
     index = pd.date_range("1980-01-01", periods=len(y), freq="MS")
     return pd.DataFrame(y[100:], index=index[100:], columns=["a", "b", "c", "d"])

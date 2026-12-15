@@ -12,8 +12,8 @@ from sklearn.decomposition import FastICA
 from sklearn.exceptions import ConvergenceWarning
 
 from .var import (
-    PARAMETER_NAMES,
     ParameterSpace,
+    Simulator,
     VARModel,
     fit_var,
     simulate_panel,
@@ -179,7 +179,7 @@ def sobol_parameters(
     if n_configs < 2:
         raise ValueError("At least two candidate configurations are required.")
     exponent = int(np.ceil(np.log2(n_configs)))
-    unit = qmc.Sobol(d=len(PARAMETER_NAMES), scramble=True, seed=seed).random_base2(
+    unit = qmc.Sobol(d=len(space.low), scramble=True, seed=seed).random_base2(
         exponent
     )[:n_configs]
     return space.from_unit(unit)
@@ -187,14 +187,22 @@ def sobol_parameters(
 
 def calibrate_mdi(
     panel: np.ndarray,
-    model: VARModel,
+    model: VARModel | None,
     space: ParameterSpace,
     n_configs: int = 200,
     runs_per_config: int = 200,
     mcs_bootstrap_samples: int = 1000,
     seed: int = 2026,
+    simulator: Simulator | None = None,
 ) -> StructuralCalibration:
-    """Run Sobol parameter search, repeated simulations, MDI, and MCS."""
+    """Run Sobol parameter search, repeated simulations, MDI, and MCS.
+
+    By default panels come from the pilot's VAR (`simulate_panel(model, ...)`).
+    Pass `simulator(theta, n_steps, seed) -> (n_steps, n_series)` to calibrate
+    any other generator; `model` may then be None.
+    """
+    if simulator is None and model is None:
+        raise ValueError("calibrate_mdi needs a VAR model or a simulator.")
     values = np.asarray(panel, dtype=float)
     target, _, real_pvalues = estimate_impact(values, seed=seed)
     parameters = sobol_parameters(space, n_configs, seed)
@@ -207,13 +215,19 @@ def calibrate_mdi(
         for run_index in range(runs_per_config):
             run_seed = int(rng.integers(0, np.iinfo(np.int32).max))
             try:
-                simulated = simulate_panel(
-                    model,
-                    theta,
-                    n_steps=len(values),
-                    burn_in=100,
-                    seed=run_seed,
-                )
+                if simulator is not None:
+                    simulated = np.asarray(
+                        simulator(theta, n_steps=len(values), seed=run_seed),
+                        dtype=float,
+                    )
+                else:
+                    simulated = simulate_panel(
+                        model,
+                        theta,
+                        n_steps=len(values),
+                        burn_in=100,
+                        seed=run_seed,
+                    )
                 impact, _, pvalues = estimate_impact(
                     simulated, seed=run_seed % (2**31 - 1)
                 )

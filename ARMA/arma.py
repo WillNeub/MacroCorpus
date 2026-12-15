@@ -1,5 +1,9 @@
+import warnings
+
 import numpy as np
-from utils import is_stationary
+from utils import guard_ar, is_stationary
+
+FIT_ERRORS = (ValueError, RuntimeError, np.linalg.LinAlgError)
 
 def generate_arma(ar=(), ma=(), n=400, n_series=1, c=0.0, sigma=1.0,
                   burn_in=100, seed=None):
@@ -46,3 +50,40 @@ def generate_arma(ar=(), ma=(), n=400, n_series=1, c=0.0, sigma=1.0,
         y[:, t] = c + ar_part + eps[:, t] + ma_part
 
     return y[:, m + burn_in:]
+
+
+def _arima_fit(x, p, q):
+    """ARIMA(p, 0, q) with a constant; returns (mean, ar, ma, sigma2)."""
+    from statsmodels.tsa.arima.model import ARIMA
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = ARIMA(x, order=(p, 0, q), trend="c").fit()
+    params = dict(zip(result.param_names, np.asarray(result.params, dtype=float)))
+    sigma2 = params["sigma2"]
+    if not np.isfinite(sigma2) or sigma2 <= 0:
+        raise ValueError("ARIMA returned a non-positive innovation variance.")
+    return params["const"], np.asarray(result.arparams, float), np.asarray(result.maparams, float), sigma2
+
+
+def fit_arma(x, p=2, q=1, info=None):
+    """Point-fit an ARMA(p, q) with a constant; returns the kwargs of generate_arma.
+
+    statsmodels' `const` is the process mean mu, so c = mu * (1 - sum(ar)).
+    Falls back to an AR(1) if the fit fails or is not stationary, then applies
+    the stationarity guard (companion radius <= 0.98). If `info` is a dict it
+    receives the flags `fallback` and `guard`.
+    """
+    x = np.asarray(x, dtype=float)
+    fallback = False
+    try:
+        mean, ar, ma, sigma2 = _arima_fit(x, p, q)
+        if not is_stationary(ar):
+            raise ValueError("non-stationary ARMA fit")
+    except FIT_ERRORS:
+        fallback = True
+        mean, ar, ma, sigma2 = _arima_fit(x, 1, 0)
+    ar, guarded = guard_ar(ar)
+    if info is not None:
+        info.update(fallback=fallback, guard=guarded)
+    return dict(ar=ar, ma=ma, c=float(mean * (1.0 - ar.sum())), sigma=float(np.sqrt(sigma2)))

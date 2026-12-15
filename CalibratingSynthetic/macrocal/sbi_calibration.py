@@ -11,8 +11,8 @@ from sklearn.neural_network import MLPClassifier
 
 from .structural import estimate_impact, mdi_score
 from .var import (
-    PARAMETER_NAMES,
     ParameterSpace,
+    Simulator,
     VARModel,
     fit_var,
     simulate_panel,
@@ -107,12 +107,21 @@ def summary_statistics(
 
 def build_simulation_bank(
     panel: np.ndarray,
-    model: VARModel,
+    model: VARModel | None,
     space: ParameterSpace,
     n_simulations: int = 1500,
     seed: int = 2027,
+    simulator: Simulator | None = None,
 ) -> SimulationBank:
-    """Draw prior simulations and their observed-panel summary statistics."""
+    """Draw prior simulations and their observed-panel summary statistics.
+
+    By default panels come from the pilot's VAR (`simulate_panel(model, ...)`).
+    Pass `simulator(theta, n_steps, seed) -> (n_steps, n_series)` to use any
+    other generator; `model` may then be None. At most 3 * n_simulations
+    draws are attempted.
+    """
+    if simulator is None and model is None:
+        raise ValueError("build_simulation_bank needs a VAR model or a simulator.")
     values = np.asarray(panel, dtype=float)
     target_impact, _, _ = estimate_impact(values, seed=seed)
     observed = summary_statistics(values, target_impact, seed=seed + 1)
@@ -121,18 +130,26 @@ def build_simulation_bank(
     summaries: list[np.ndarray] = []
     failures: list[str] = []
     max_attempts = n_simulations * 3
+    attempts = 0
 
-    while len(parameters) < n_simulations and len(parameters) < max_attempts:
+    while len(parameters) < n_simulations and attempts < max_attempts:
+        attempts += 1
         theta = rng.uniform(space.low, space.high)
         simulation_seed = int(rng.integers(0, np.iinfo(np.int32).max))
         try:
-            simulated = simulate_panel(
-                model,
-                theta,
-                n_steps=len(values),
-                burn_in=100,
-                seed=simulation_seed,
-            )
+            if simulator is not None:
+                simulated = np.asarray(
+                    simulator(theta, n_steps=len(values), seed=simulation_seed),
+                    dtype=float,
+                )
+            else:
+                simulated = simulate_panel(
+                    model,
+                    theta,
+                    n_steps=len(values),
+                    burn_in=100,
+                    seed=simulation_seed,
+                )
             summary = summary_statistics(
                 simulated, target_impact, seed=simulation_seed
             )
@@ -236,14 +253,14 @@ def fit_npe_maf(
         show_progress_bars=False,
     )
     result = samples.detach().cpu().numpy()
-    if result.shape != (n_samples, len(PARAMETER_NAMES)):
+    if result.shape != (n_samples, len(space.low)):
         raise RuntimeError(f"NPE returned unexpected samples shape {result.shape}.")
     if not np.isfinite(result).all():
         raise RuntimeError("NPE returned non-finite posterior samples.")
     if np.any(result < space.low - 1e-6) or np.any(result > space.high + 1e-6):
         raise RuntimeError("NPE samples escaped the configured prior support.")
 
-    ranks = np.empty((n_validation, len(PARAMETER_NAMES)), dtype=float)
+    ranks = np.empty((n_validation, len(space.low)), dtype=float)
     covered = np.empty_like(ranks, dtype=bool)
     for row, index in enumerate(validation_indices):
         validation_samples = posterior.sample(
@@ -261,7 +278,7 @@ def fit_npe_maf(
                 (ranks[:, parameter] + 0.5) / (sbc_posterior_samples + 1),
                 "uniform",
             ).pvalue
-            for parameter in range(len(PARAMETER_NAMES))
+            for parameter in range(len(space.low))
         ],
         dtype=float,
     )

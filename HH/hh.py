@@ -18,7 +18,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
-__all__ = ["HHParams", "HHPath", "draw_shocks", "hh_kernel", "aggregate", "simulate_hh"]
+__all__ = ["HHParams", "HHPath", "draw_shocks", "hh_kernel", "aggregate", "simulate_hh", "fit_hh"]
+
+MAX_RADIUS = 0.98  # stationarity guard on the fitted Gamma
 
 
 @dataclass(frozen=True)
@@ -133,3 +135,31 @@ def simulate_hh(params: HHParams, n_steps: int, burn_in: int,
     y = hh_kernel(params.Gamma, mu_path, nu, params.y0)
     ya = aggregate(y, params.omega)
     return HHPath(y=y[burn_in:], ya=ya[burn_in:])
+
+def fit_hh(Y: np.ndarray, info: dict | None = None) -> HHParams:
+    """Point-fit the disaggregate DGP as a VAR(1) by OLS: y_t = mu + Gamma y_{t-1} + nu_t.
+
+    Returns G = -Gamma_hat, mu = mu_hat, Sigma = residual covariance, equal
+    weights omega = 1/n, y0 = 0 and no break. If the spectral radius of Gamma_hat
+    exceeds 0.98 it is scaled down to 0.98. If `info` is a dict it receives the
+    flags `fallback` (always False) and `guard`.
+    """
+    Y = np.asarray(Y, dtype=np.float64)
+    if Y.ndim != 2 or Y.shape[0] <= Y.shape[1] + 2:
+        raise ValueError("Y must be a time-by-series panel with more rows than series + 2")
+    if not np.isfinite(Y).all():
+        raise ValueError("Y must be finite")
+    n = Y.shape[1]
+    X = np.column_stack([np.ones(len(Y) - 1), Y[:-1]])
+    B = np.linalg.lstsq(X, Y[1:], rcond=None)[0]
+    mu, Gamma = B[0], B[1:].T
+    resid = Y[1:] - X @ B
+    Sigma = resid.T @ resid / (len(resid) - X.shape[1]) + np.eye(n) * 1e-10
+    radius = float(np.max(np.abs(np.linalg.eigvals(Gamma))))
+    guarded = radius > MAX_RADIUS
+    if guarded:
+        Gamma = Gamma * (MAX_RADIUS / radius)
+    if info is not None:
+        info.update(fallback=False, guard=guarded)
+    return HHParams(G=-Gamma, mu=mu, Sigma=(Sigma + Sigma.T) / 2,
+                    omega=np.full(n, 1.0 / n), y0=np.zeros(n))

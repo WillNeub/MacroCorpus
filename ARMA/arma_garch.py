@@ -1,6 +1,10 @@
 import numpy as np
 
-from utils import is_stationary
+from arma import FIT_ERRORS, fit_arma
+from utils import arma_residuals, is_stationary
+
+MAX_GARCH_PERSISTENCE = 0.995
+GARCH_FALLBACK = (0.05, 0.90)  # (alpha, beta) when the GARCH fit fails
 
 
 def generate_arma_garch(ar=(), ma=(), n=400, n_series=1, c=0.0,
@@ -62,3 +66,31 @@ def generate_arma_garch(ar=(), ma=(), n=400, n_series=1, c=0.0,
         y[:, t] = c + ar_part + eps[:, t] + ma_part
 
     return y[:, m + burn_in:]
+
+
+def fit_arma_garch(x, info=None):
+    """Point-fit ARMA(2,1)-GARCH(1,1); returns the kwargs of generate_arma_garch.
+
+    Fits the ARMA part with fit_arma, then a zero-mean GARCH(1,1) (`arch`) on its
+    residuals. If alpha + beta >= 0.995 both are scaled by 0.99 / (alpha + beta).
+    If the GARCH fit fails, alpha = 0.05 and beta = 0.90 with the residual variance.
+    """
+    from arch import arch_model
+
+    info = {} if info is None else info
+    arma = fit_arma(x, info=info)
+    resid = arma_residuals(x, arma["ar"], arma["ma"], arma["c"])
+    try:
+        result = arch_model(resid, mean="Zero", vol="GARCH", p=1, q=1, rescale=False).fit(disp="off")
+        omega, alpha, beta = (float(result.params[k]) for k in ("omega", "alpha[1]", "beta[1]"))
+        if not (np.isfinite([omega, alpha, beta]).all() and omega > 0):
+            raise ValueError("GARCH fit returned invalid parameters")
+    except FIT_ERRORS:
+        info["fallback"] = True
+        alpha, beta = GARCH_FALLBACK
+        omega = float(np.var(resid)) * (1.0 - alpha - beta)
+    alpha, beta = max(alpha, 0.0), max(beta, 0.0)
+    if alpha + beta >= MAX_GARCH_PERSISTENCE:
+        shrink = 0.99 / (alpha + beta)
+        alpha, beta = alpha * shrink, beta * shrink
+    return dict(ar=arma["ar"], ma=arma["ma"], c=arma["c"], omega=omega, alpha=alpha, beta=beta)

@@ -4,3 +4,7 @@ scipy>=1.14
 scikit-learn>=1.5
 matplotlib>=3.9
 sbi>=0.27,<0.28
+statsmodels>=0.14
+arch>=7.0
+tqdm>=4.66
+jupyter>=1.0

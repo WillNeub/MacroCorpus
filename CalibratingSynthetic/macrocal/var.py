@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
@@ -14,6 +15,9 @@ PARAMETER_NAMES = (
     "sv_persistence",
     "sv_vol_of_vol",
 )
+
+# Any generator: simulator(theta, n_steps, seed) -> finite (n_steps, n_series) panel.
+Simulator = Callable[[np.ndarray, int, int], np.ndarray]
 
 
 @dataclass(frozen=True)
