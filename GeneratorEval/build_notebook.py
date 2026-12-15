@@ -28,7 +28,7 @@ An internal progress check: **how good is each synthetic corpus as pretraining d
 
 ```
 Transformed FRED-MD -> tune every generator (Prior, Point fit, MDI-MCS, NPE-MAF, NRE-MCMC)
-  -> generate synthetic data -> VAR(2) on synthetic only (syn) and synthetic + real (aug)
+  -> generate synthetic data (single generators and fixed mixes) -> VAR(2) on synthetic only (syn) and synthetic + real (aug)
   -> forecast real data 2016-2026 -> accuracy overall and for each FRED-MD group
 ```
 
@@ -57,6 +57,7 @@ from scipy import stats
 from tqdm.auto import tqdm
 
 import connect
+import mixing
 from macrocal.data import DEFAULT_VINTAGE, load_fredmd_transformed
 
 warnings.filterwarnings("ignore")  # statsmodels/arch convergence chatter; failures are recorded explicitly
@@ -469,6 +470,59 @@ print(f"{len(MODELS)} VARs estimated")
 """)
 
 md("""
+## §6b Mixed corpora (option A)
+
+Does a diverse corpus beat a single generator? Each mix pools whole panels from several generators
+tuned with the **same** method, and is fixed in advance (choosing mixes on test scores would leak the
+test period):
+
+* `MIX-all` (all 10), `MIX-noHH` (no HH), `MIX-multi` (DFM, BVAR and HH families: model links between
+  series), `MIX-uni` (ARMA family and RS-OU: each series on its own).
+* Equal size: a mix has `R_PANELS` panels, split evenly across its members, so a gain reflects
+  diversity rather than a bigger corpus. `MIX-all-full` keeps every panel of all 10 (10× the size)
+  to measure the size effect separately.
+* `COMB-<mix>` (built in §7) averages the members' single-generator *forecasts*. With a linear VAR,
+  training on pooled data is roughly a weighted average of the members' VARs, so `COMB` is the fair
+  baseline: a mix that does not beat it adds nothing beyond forecast averaging.
+""")
+
+code("""
+FULL_POOL = "MIX-all-full"
+MIX_ROWS = []
+for mix in mixing.MIXES:
+    MIX_ROWS += [mix] + ([FULL_POOL] if mix == "MIX-all" else []) + ["COMB" + mix[3:]]
+
+mix_rows = []
+for g in GROUPS:
+    X_real, Y_real = lagged(Z_fit[BLOCKS[g][1]].to_numpy())
+    for method in METHODS:
+        corpora = {name: SYN[(name, method, g)] for name in connect.GENS}
+        requests = [(mix, members, R_PANELS) for mix, members in mixing.MIXES.items()]
+        requests.append((FULL_POOL, mixing.MIXES["MIX-all"], None))
+        for mix, members, size in requests:
+            try:
+                pooled = mixing.mix_panels(corpora, members, n_panels=size, seed=stable_seed(mix, method, g, "mix"))
+            except ValueError as error:          # e.g. every member's tuning failed
+                mix_rows.append(dict(group=g, method=method, mix=mix, panels=0, skipped=str(error)))
+                continue
+            X_syn, Y_syn = pool(pooled.panels)
+            MODELS[(g, mix, method, "syn")] = ols(X_syn, Y_syn)
+            MODELS[(g, mix, method, "aug")] = augmented(X_real, Y_real, X_syn, Y_syn, AUG_RATIO)
+            mix_rows.append(dict(group=g, method=method, mix=mix, panels=len(pooled.panels),
+                                 skipped=", ".join(pooled.skipped)))
+mix_info = pd.DataFrame(mix_rows)
+
+# sanity: a one-generator "mix" of a whole corpus reproduces that generator's VAR
+name, method, g = next(cell for cell in CELLS if SYN[cell] is not None)
+single = mixing.mix_panels({name: SYN[(name, method, g)]}, [name], n_panels=len(SYN[(name, method, g)]), seed=0)
+assert np.allclose(ols(*pool(single.panels)), MODELS[(g, name, method, "syn")], atol=1e-10)
+print(f"{(mix_info['panels'] > 0).sum()} of {len(mix_info)} mixed corpora built; "
+      f"{(mix_info['skipped'] != '').sum()} with a member skipped")
+mix_info.pivot_table(index="mix", columns="method", values="panels", aggfunc="min").reindex(
+    [r for r in MIX_ROWS if not r.startswith("COMB")])
+""")
+
+md("""
 ## §7 Forecast
 
 Frozen coefficients, history up to each origin (2015-12 … 2025-09, 118 origins), horizons 1, 3, 6
@@ -501,6 +555,16 @@ for g in GROUPS:
 forecasts = pd.concat(frames, ignore_index=True)
 skipped = int(forecasts["y_true"].isna().sum())
 forecasts = forecasts.dropna(subset=["y_true"])
+
+# COMB-<mix>: average the members' single-generator forecasts (the baseline for each mix)
+singles = forecasts[forecasts["generator"].isin(list(connect.GENS))]
+CELL_KEYS = ["group", "method", "variant", "series", "origin", "h"]
+combined = []
+for mix, members in mixing.MIXES.items():
+    part = singles[singles["generator"].isin(members)]
+    comb = part.groupby(CELL_KEYS, as_index=False).agg(y_true=("y_true", "first"), y_pred=("y_pred", "mean"))
+    combined.append(comb.assign(generator="COMB" + mix[3:]))
+forecasts = pd.concat([forecasts] + combined, ignore_index=True)
 assert forecasts["y_pred"].notna().all()
 print(f"{len(forecasts):,} forecasts; {skipped:,} skipped for a missing target")
 forecasts.head()
@@ -524,15 +588,19 @@ group_scores = rmse.groupby(KEYS)["rel"].apply(geomean).rename("score").reset_in
 overall = (group_scores.groupby(["generator", "method", "variant"])
            .agg(score=("score", geomean), n_groups=("group", "nunique")).reset_index())
 FLOOR = float(overall.query("variant == 'hist_mean'")["score"].iloc[0])
-combos = overall[overall["variant"].isin(["syn", "aug"])]
+corpora_scores = overall[overall["variant"].isin(["syn", "aug"])]
+combos = corpora_scores[corpora_scores["generator"].isin(list(connect.GENS))]       # single generators
+mix_combos = corpora_scores[corpora_scores["generator"].isin(MIX_ROWS)]             # §8b
+assert len(combos) + len(mix_combos) == len(corpora_scores)
 print(f"hist_mean (floor) overall score: {FLOOR:.3f}")
 combos.sort_values("score").head(10)
 """)
 
 code("""
-def score_table(variant):
-    table = combos[combos["variant"] == variant].pivot(index="generator", columns="method", values="score")
-    return table.reindex(index=list(connect.GENS), columns=METHODS)
+def score_table(variant, source=None, rows=None):
+    source = combos if source is None else source
+    table = source[source["variant"] == variant].pivot(index="generator", columns="method", values="score")
+    return table.reindex(index=list(connect.GENS) if rows is None else rows, columns=METHODS)
 
 
 def draw_heatmap(ax, table, title, norm):
@@ -607,7 +675,8 @@ FIGS["heatmap_groups"] = fig
 """)
 
 code("""
-group_best = (group_scores[group_scores["variant"] == "syn"].sort_values("score").groupby("group").first())
+singles_by_group = group_scores[group_scores["generator"].isin(list(connect.GENS))]
+group_best = (singles_by_group[singles_by_group["variant"] == "syn"].sort_values("score").groupby("group").first())
 display(Markdown("**Takeaway.** Best zero-shot corpus per group: " + "; ".join(
     f"group {g}: {row.generator}/{row.method} ({row.score:.2f})" for g, row in group_best.iterrows()) + "."))
 """)
@@ -727,12 +796,104 @@ dm_table = pd.DataFrame(dm_rows).pivot(index="corpus", columns="h", values=["DM 
 dm_table.round(3)
 """)
 
+md("""
+## §8b Mixed corpora vs single generators
+
+Heatmap: every mix (equal size), the full pool and each forecast combination, per tuning method.
+Dot plot: for each mix definition, geometric mean over methods of its members' scores (the typical
+member), the best member (picked after seeing the test scores, so optimistic), the mix and `COMB`.
+""")
+
+code("""
+mix_tables = {variant: score_table(variant, mix_combos, MIX_ROWS) for variant in ("syn", "aug")}
+for table in mix_tables.values():
+    assert set(table.dropna(how="all").index) == set(mix_combos["generator"]), "a mix row was dropped"
+norm = score_norm(*mix_tables.values())
+fig, axes = plt.subplots(1, 2, figsize=(12, 5), layout="constrained")
+for ax, (variant, table) in zip(axes, mix_tables.items()):
+    image = draw_heatmap(ax, table, f"{variant}: mixes and forecast combinations", norm)
+    for row in range(2, len(MIX_ROWS) - 1):
+        if MIX_ROWS[row].startswith("COMB"):
+            ax.axhline(row + 0.5, color=SURFACE, lw=3)
+score_colorbar(fig, image, axes, norm)
+fig.suptitle("Overall score of mixed corpora (real_ols = 1)", x=0.01, ha="left", fontweight="bold")
+FIGS["heatmap_mixes"] = fig
+""")
+
+code("""
+COMPARE = ["members (mean)", "best member", "mix", "COMB"]
+COMPARE_COLORS = dict(zip(COMPARE, ["#257de0", "#f47230", "#00b894", "#f2a600"]))
+
+
+def mix_comparison(variant):
+    singles_table, mixes_table = score_table(variant), mix_tables[variant]
+    rows = []
+    for mix, members in mixing.MIXES.items():
+        member_scores = singles_table.loc[list(members)]
+        rows.append({"definition": mix,
+                     "members (mean)": geomean(member_scores.stack().dropna()),
+                     "best member": geomean(member_scores.min().dropna()),
+                     "mix": geomean(mixes_table.loc[mix].dropna()),
+                     "COMB": geomean(mixes_table.loc["COMB" + mix[3:]].dropna())})
+    return pd.DataFrame(rows).set_index("definition")
+
+
+comparison = {variant: mix_comparison(variant) for variant in ("syn", "aug")}
+fig, axes = plt.subplots(1, 2, figsize=(12, 4.2), sharey=True)
+offsets = np.linspace(-0.27, 0.27, len(COMPARE))
+for ax, (variant, table) in zip(axes, comparison.items()):
+    x = np.arange(len(table))
+    for offset, column in zip(offsets, COMPARE):
+        ax.scatter(x + offset, table[column], s=80, color=COMPARE_COLORS[column], label=column, zorder=3,
+                   edgecolor=SURFACE, linewidth=2)
+    ax.axhline(1.0, color=INK2, lw=1)
+    ax.axhline(FLOOR, color=INK2, lw=1, ls="--")
+    ax.set_xticks(x, table.index)
+    ax.set_title(variant, loc="left")
+    ax.grid(axis="x", visible=False)
+axes[0].set_ylabel("overall score (geometric mean over methods)")
+axes[1].legend(loc="upper left", bbox_to_anchor=(1.0, 1.0), fontsize=8)
+fig.suptitle("Does mixing generators help? Solid line: real_ols; dashed: hist_mean",
+             x=0.01, ha="left", fontweight="bold")
+fig.tight_layout()
+FIGS["mixes"] = fig
+pd.concat(comparison, names=["variant"]).round(4)
+""")
+
+code("""
+def mix_sentence(variant):
+    row = comparison[variant].loc["MIX-all"]
+    full = geomean(mix_tables[variant].loc[FULL_POOL].dropna())
+    verdict = "beats" if row["mix"] < row["COMB"] else "does not beat"
+    return (f"{variant}: `MIX-all` {row['mix']:.3f} vs the typical member {row['members (mean)']:.3f}, the best "
+            f"member {row['best member']:.3f} and `COMB-all` {row['COMB']:.3f}; it {verdict} forecast averaging. "
+            f"The 10× full pool scores {full:.3f}")
+
+
+display(Markdown("**Takeaway.** " + ". ".join(mix_sentence(v) for v in ("syn", "aug"))
+                 + ". Below 1 beats the real-data VAR; differences under about 0.005 are within noise at "
+                 "this budget (see the Diebold–Mariano tests below)."))
+""")
+
+code("""
+dm_mix_rows = []
+for _, row in mix_combos[mix_combos["variant"] == "syn"].nsmallest(5, "score").iterrows():
+    for h in HORIZONS:
+        d = (per_origin_loss(row.generator, row.method, "syn", h) - per_origin_loss(REF, REF, "real_ols", h)).dropna()
+        statistic, p_value = diebold_mariano(d, h)
+        dm_mix_rows.append({"corpus": f"{row.generator} / {row.method}", "h": h, "DM (HLN)": statistic, "p": p_value})
+pd.DataFrame(dm_mix_rows).pivot(index="corpus", columns="h", values=["DM (HLN)", "p"]).round(3)
+""")
+
 md("## §9 Export")
 
 code("""
 RESULTS.mkdir(parents=True, exist_ok=True)
 combos.sort_values(["variant", "score"]).to_csv(RESULTS / "overall_scores.csv", index=False)
 group_scores.to_csv(RESULTS / "group_scores.csv", index=False)
+mix_combos.sort_values(["variant", "score"]).to_csv(RESULTS / "mix_scores.csv", index=False)
+pd.concat(comparison, names=["variant"]).to_csv(RESULTS / "mix_comparison.csv")
+mix_info.to_csv(RESULTS / "mix_corpora.csv", index=False)
 diagnostics.to_csv(RESULTS / "tuning_diagnostics.csv", index=False)
 fit_status.to_csv(RESULTS / "fit_status.csv", index=False)
 for name, figure in FIGS.items():
