@@ -169,3 +169,19 @@ def test_diebold_mariano_matches_a_hand_computation():
     expected = d.mean() / np.sqrt(variance / T) * np.sqrt((T + 1 - 2 * 1 + 0) / T)
     statistic, _ = ev.diebold_mariano(d, h=1, lags=1)
     assert np.isclose(statistic, expected)
+
+
+# ---------------------------------------------------------------- per-window standardization
+
+def test_standardize_uses_only_the_window_statistics():
+    rng = np.random.default_rng(3)
+    frame = pd.DataFrame({"a": rng.normal(5.0, 2.0, len(MONTHS)), "b": rng.normal(-1.0, 0.5, len(MONTHS))}, index=MONTHS)
+    z = ev.standardize(frame, "5y")
+    inside = ev.window(z, "5y")
+    assert np.allclose(inside.mean(), 0.0) and np.allclose(inside.std(), 1.0)
+    later = frame.copy()
+    later.loc["2016-01-01":] += 100.0                          # changing test data must not change the constants
+    z_later = ev.standardize(later, "5y")
+    assert np.allclose(ev.window(z_later, "5y"), inside)
+    expected = (later.loc["2020-01-01"] - ev.window(frame, "5y").mean()) / ev.window(frame, "5y").std()
+    assert np.allclose(z_later.loc["2020-01-01"], expected)   # test data mapped with the window's constants
