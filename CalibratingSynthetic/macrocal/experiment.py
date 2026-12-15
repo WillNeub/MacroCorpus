@@ -17,6 +17,7 @@ import pandas as pd
 from scipy.stats import binomtest
 
 from .data import DEFAULT_VINTAGE, YIELD_SERIES, load_fredmd_levels, load_fredmd_yields
+from .forecast import future_levels
 from .sbi_calibration import (
     build_simulation_bank,
     fit_npe_maf,
@@ -147,9 +148,9 @@ def _forecast_evaluation(
         origin_date = changes.index[origin_position]
         history = standardized[: origin_position + 1]
         initial_level = float(levels.loc[origin_date, target_name])
-        actual = levels[target_name].iloc[
-            origin_position + 1 : origin_position + max_horizon + 1
-        ].to_numpy(dtype=float)
+        actual = future_levels(
+            levels, changes.index, origin_position, target_name, max_horizon
+        )
 
         forecast_deltas: dict[str, np.ndarray] = {}
         var_mean = forecast_mean(model, history, max_horizon)

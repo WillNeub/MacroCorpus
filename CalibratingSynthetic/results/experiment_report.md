@@ -1,5 +1,9 @@
 # Synthetic calibration experiment: FRED-MD Treasury yields
 
+> Historical output: this report predates the forecast-target date-alignment
+> correction in `macrocal.experiment`. Regenerate the experiment before relying
+> on the forecast scores below.
+
 ## Setup
 
 - Dataset file: `fredmd_2026-10-md.csv`; series `GS10`, `GS5`, `GS1`, `TB3MS`, `AAA`, and `BAA`.
