@@ -473,17 +473,20 @@ md("""
 ## §6b Mixed corpora (option A)
 
 Does a diverse corpus beat a single generator? Each mix pools whole panels from several generators
-tuned with the **same** method, and is fixed in advance (choosing mixes on test scores would leak the
-test period):
+tuned with the **same** method. Mixes are defined by generator family, not by searching test scores:
 
-* `MIX-all` (all 10), `MIX-noHH` (no HH), `MIX-multi` (DFM, BVAR and HH families: model links between
-  series), `MIX-uni` (ARMA family and RS-OU: each series on its own).
-* Equal size: a mix has `R_PANELS` panels, split evenly across its members, so a gain reflects
-  diversity rather than a bigger corpus. `MIX-all-full` keeps every panel of all 10 (10× the size)
-  to measure the size effect separately.
-* `COMB-<mix>` (built in §7) averages the members' single-generator *forecasts*. With a linear VAR,
-  training on pooled data is roughly a weighted average of the members' VARs, so `COMB` is the fair
-  baseline: a mix that does not beat it adds nothing beyond forecast averaging.
+* `MIX-all` (all 10), `MIX-multi` (DFM, BVAR and HH families: model links between series), `MIX-uni`
+  (ARMA family and RS-OU: each series on its own).
+* `MIX-noHH` (all but HH) is **test-informed**: it was added after the QUICK run showed HH's random
+  mean breaks hurting its `prior`, `mdi_mcs` and `nre` corpora. Read it as a diagnostic, not a result.
+* Equal size: a mix has `R_PANELS` panels split evenly across its members (the remainder goes to
+  randomly chosen members), so comparing it with a single generator compares diversity at the same
+  corpus size.
+* `MIX-all-full` keeps every panel of all 10 generators (10× the size).
+* `COMB-<mix>` (built in §7) averages the members' single-generator *forecasts*. Each member VAR saw a
+  full corpus, so `COMB-all` uses as many panels as `MIX-all-full`: those two are the size-matched
+  pair. With a linear VAR, pooled data is roughly a weighted average of the members' VARs, so a full
+  pool that does not beat `COMB` adds nothing beyond forecast averaging.
 """)
 
 code("""
@@ -513,9 +516,10 @@ for g in GROUPS:
 mix_info = pd.DataFrame(mix_rows)
 
 # sanity: a one-generator "mix" of a whole corpus reproduces that generator's VAR
-name, method, g = next(cell for cell in CELLS if SYN[cell] is not None)
-single = mixing.mix_panels({name: SYN[(name, method, g)]}, [name], n_panels=len(SYN[(name, method, g)]), seed=0)
-assert np.allclose(ols(*pool(single.panels)), MODELS[(g, name, method, "syn")], atol=1e-10)
+_name, _method, _g = next(cell for cell in CELLS if SYN[cell] is not None)
+_corpus = SYN[(_name, _method, _g)]
+_single = mixing.mix_panels({_name: _corpus}, [_name], n_panels=len(_corpus), seed=0)
+assert np.allclose(ols(*pool(_single.panels)), MODELS[(_g, _name, _method, "syn")], atol=1e-10)
 print(f"{(mix_info['panels'] > 0).sum()} of {len(mix_info)} mixed corpora built; "
       f"{(mix_info['skipped'] != '').sum()} with a member skipped")
 mix_info.pivot_table(index="mix", columns="method", values="panels", aggfunc="min").reindex(
@@ -562,6 +566,7 @@ CELL_KEYS = ["group", "method", "variant", "series", "origin", "h"]
 combined = []
 for mix, members in mixing.MIXES.items():
     part = singles[singles["generator"].isin(members)]
+    assert (part.groupby(CELL_KEYS)["y_true"].nunique() == 1).all(), "members disagree on a target"
     comb = part.groupby(CELL_KEYS, as_index=False).agg(y_true=("y_true", "first"), y_pred=("y_pred", "mean"))
     combined.append(comb.assign(generator="COMB" + mix[3:]))
 forecasts = pd.concat([forecasts] + combined, ignore_index=True)
@@ -800,8 +805,10 @@ md("""
 ## §8b Mixed corpora vs single generators
 
 Heatmap: every mix (equal size), the full pool and each forecast combination, per tuning method.
-Dot plot: for each mix definition, geometric mean over methods of its members' scores (the typical
-member), the best member (picked after seeing the test scores, so optimistic), the mix and `COMB`.
+Dot plot: for each mix definition, geometric mean over methods of the typical member (all member ×
+method cells), the **best member per method** (an oracle: a different member may win under each
+method, picked after seeing the test scores), the equal-size mix and `COMB`. Only methods for which
+every column exists are averaged, so the four are comparable.
 """)
 
 code("""
@@ -821,7 +828,7 @@ FIGS["heatmap_mixes"] = fig
 """)
 
 code("""
-COMPARE = ["members (mean)", "best member", "mix", "COMB"]
+COMPARE = ["members (mean)", "best member", "mix", "COMB"]          # legend: best member = per-method oracle
 COMPARE_COLORS = dict(zip(COMPARE, ["#257de0", "#f47230", "#00b894", "#f2a600"]))
 
 
@@ -830,11 +837,14 @@ def mix_comparison(variant):
     rows = []
     for mix, members in mixing.MIXES.items():
         member_scores = singles_table.loc[list(members)]
-        rows.append({"definition": mix,
-                     "members (mean)": geomean(member_scores.stack().dropna()),
-                     "best member": geomean(member_scores.min().dropna()),
-                     "mix": geomean(mixes_table.loc[mix].dropna()),
-                     "COMB": geomean(mixes_table.loc["COMB" + mix[3:]].dropna())})
+        columns = pd.DataFrame({"members": member_scores.mean(), "mix": mixes_table.loc[mix],
+                                "comb": mixes_table.loc["COMB" + mix[3:]]})
+        common = columns.dropna().index                    # methods present in every column
+        rows.append({"definition": mix, "methods": len(common),
+                     "members (mean)": geomean(member_scores[common].stack().dropna()),
+                     "best member": geomean(member_scores[common].min()),
+                     "mix": geomean(mixes_table.loc[mix, common]),
+                     "COMB": geomean(mixes_table.loc["COMB" + mix[3:], common])})
     return pd.DataFrame(rows).set_index("definition")
 
 
@@ -864,16 +874,18 @@ code("""
 def mix_sentence(variant):
     row = comparison[variant].loc["MIX-all"]
     full = geomean(mix_tables[variant].loc[FULL_POOL].dropna())
-    verdict = "beats" if row["mix"] < row["COMB"] else "does not beat"
-    return (f"{variant}: `MIX-all` {row['mix']:.3f} vs the typical member {row['members (mean)']:.3f}, the best "
-            f"member {row['best member']:.3f} and `COMB-all` {row['COMB']:.3f}; it {verdict} forecast averaging. "
-            f"The 10× full pool scores {full:.3f}")
+    verdict = "beats" if full < row["COMB"] else "does not beat"
+    return (f"{variant}: at equal size, `MIX-all` {row['mix']:.3f} vs the typical member "
+            f"{row['members (mean)']:.3f} and the per-method best member (oracle) {row['best member']:.3f}. "
+            f"With all panels, the full pool {full:.3f} {verdict} `COMB-all` {row['COMB']:.3f} (forecast averaging)")
 
 
 display(Markdown("**Takeaway.** " + ". ".join(mix_sentence(v) for v in ("syn", "aug"))
                  + ". Below 1 beats the real-data VAR; differences under about 0.005 are within noise at "
                  "this budget (see the Diebold–Mariano tests below)."))
 """)
+
+md("Diebold–Mariano tests for the 5 best mix or `COMB` rows (selected on test scores, so descriptive only).")
 
 code("""
 dm_mix_rows = []
@@ -890,7 +902,9 @@ md("## §9 Export")
 code("""
 RESULTS.mkdir(parents=True, exist_ok=True)
 combos.sort_values(["variant", "score"]).to_csv(RESULTS / "overall_scores.csv", index=False)
-group_scores.to_csv(RESULTS / "group_scores.csv", index=False)
+is_single = group_scores["generator"].isin(list(connect.GENS) + [REF])
+group_scores[is_single].to_csv(RESULTS / "group_scores.csv", index=False)
+group_scores[~is_single].to_csv(RESULTS / "mix_group_scores.csv", index=False)
 mix_combos.sort_values(["variant", "score"]).to_csv(RESULTS / "mix_scores.csv", index=False)
 pd.concat(comparison, names=["variant"]).to_csv(RESULTS / "mix_comparison.csv")
 mix_info.to_csv(RESULTS / "mix_corpora.csv", index=False)

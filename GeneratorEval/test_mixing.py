@@ -106,6 +106,8 @@ def test_inputs_are_not_mutated(corpora):
     (["D"], 10, "no corpus"),
     (["A"], 0, "n_panels"),
     (["A"], 21, "only 20"),
+    (["A", "A"], 10, "duplicate"),
+    (["A", "B", "C"], 2, "at least one panel per"),
 ])
 def test_bad_requests_raise_value_error(corpora, names, n_panels, message):
     with pytest.raises(ValueError, match=message):

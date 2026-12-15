@@ -1,8 +1,10 @@
 """Mixed-generator corpora: pool cached synthetic panels from several generators (option A).
 
-A mix is fixed in advance (never chosen on test scores, which would leak the test period). By
-default it has as many panels as a single-generator corpus, split as evenly as possible across its
-members, so a gain over the singles reflects diversity rather than a larger corpus.
+Mixes are defined by generator family, not chosen by searching test scores. One exception:
+MIX-noHH was added after the QUICK run showed HH's random mean breaks hurting its prior/mdi_mcs/nre
+corpora, so it is test-informed. By default a mix has as many panels as a single-generator corpus,
+split as evenly as possible across its members (the remainder goes to randomly chosen members), so a
+gain over the singles reflects diversity rather than a larger corpus.
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ MULTIVARIATE = ("DFM", "DFM-GARCH", "DFM-SV", "BVAR", "BVAR-SV", "HH")
 
 MIXES: dict[str, tuple[str, ...]] = {
     "MIX-all": UNIVARIATE + MULTIVARIATE,
-    "MIX-noHH": UNIVARIATE + MULTIVARIATE[:-1],
+    "MIX-noHH": UNIVARIATE + MULTIVARIATE[:-1],   # test-informed: added after seeing HH's QUICK scores
     "MIX-multi": MULTIVARIATE,   # generators that model links between series
     "MIX-uni": UNIVARIATE,       # each series generated on its own
 }
@@ -43,6 +45,8 @@ def _check(corpora: Mapping[str, np.ndarray | None], names: Sequence[str]) -> li
     """Validate the request; return the members that have a corpus."""
     if not names:
         raise ValueError("a mix needs at least one generator")
+    if len(set(names)) < len(names):
+        raise ValueError(f"duplicate generators in {list(names)}")
     unknown = [name for name in names if name not in corpora]
     if unknown:
         raise ValueError(f"unknown generators: {unknown}")
@@ -69,6 +73,8 @@ def mix_panels(corpora: Mapping[str, np.ndarray | None], names: Sequence[str],
     else:
         if n_panels < 1:
             raise ValueError(f"n_panels must be at least 1, got {n_panels}")
+        if n_panels < len(available):
+            raise ValueError(f"{n_panels} panels cannot give at least one panel per member ({len(available)})")
         rng = np.random.default_rng(seed)
         chosen = {}
         for name, share in zip(available, _shares(n_panels, len(available), rng)):
